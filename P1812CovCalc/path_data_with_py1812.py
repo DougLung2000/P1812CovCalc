@@ -1,4 +1,7 @@
+import configparser
 import csv
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from pyproj import Geod, Transformer
@@ -10,10 +13,11 @@ import math
 from Py1812 import P1812
 
 # --- Configuration ---
-tif_file = '/home/dl/RF/Topo/USGS 1-sec DEM GeoTiff/USGS_1_n35w119_20250916.tif'
-#LU_file = "/home/dl1/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/Annual_NLCD_LndCov_2024_CU_C1V1.tif"
-LU_file = "/home/dl/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/path.tif"
-Clutter_height_lookup = "/home/dl/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/NLCD_Clutter_Heights_DL1.txt"
+_cfg = configparser.ConfigParser()
+_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
+tif_file = _cfg['paths']['tif_file']
+LU_file = _cfg['paths']['lu_file']
+Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 
 # Path
 start_point = (-118.065278, 34.225556)  # KNBC Tower Longitude, Latitude
@@ -179,11 +183,7 @@ if __name__ == "__main__":
         coordinates = (Longitude_points[i],Latitude_points[i])
         coords.append(coordinates)
 
-    #LU_file = "/home/dl1/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/Annual_NLCD_LndCov_2024_CU_C1V1.tif"
-    LU_file = "/home/dl/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/path.tif"
-    Clutter_height_lookup = "/home/dl/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/NLCD_Clutter_Heights_DL1.txt"
-
-    df_path = get_land_use(LU_file,df_path_elevations)
+    df_path = get_land_use(LU_file, df_path_elevations)
     # print(df_path.head(10))
 
     df_path = clutter_to_height(Clutter_height_lookup,df_path)

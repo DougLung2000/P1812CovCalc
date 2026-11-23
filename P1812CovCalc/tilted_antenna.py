@@ -1,7 +1,13 @@
+import configparser
 import csv
 import os
+from pathlib import Path
+
 import numpy as np
 from scipy.interpolate import CubicSpline
+
+_cfg = configparser.ConfigParser()
+_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
 
 
 def load_pattern_csv(file_path):
@@ -66,13 +72,17 @@ def global_to_local_compass_angles(global_heading, global_el, antenna_heading, t
 
 
 def get_tilted_field_cubic(
-    global_heading, global_elevation, 
+    global_heading, global_elevation,
     antenna_heading, tilt_down_angle,
-    azimuth_file="/home/dl1/data/_data/ENGINEER.ING/Topography and Propagation/Test program/KNBC-TFU21JTH-O6-AZ.csv",
-    elevation_file="/home/dl1/data/_data/ENGINEER.ING/Topography and Propagation/Test program/KNBC-TFU22JTH-1.5EBT-EL.csv"
+    azimuth_file=None,
+    elevation_file=None,
 ):
     """Calculates relative field strength using smooth Cubic Spline interpolation."""
-    
+    if azimuth_file is None:
+        azimuth_file = _cfg['paths']['azimuth_pattern']
+    if elevation_file is None:
+        elevation_file = _cfg['paths']['elevation_pattern']
+
     # 1. Load pattern files
     az_angles, az_fields = load_pattern_csv(azimuth_file)
     el_angles, el_fields = load_pattern_csv(elevation_file)
