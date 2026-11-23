@@ -1,18 +1,17 @@
 import configparser
 import csv
 import glob
+import math
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from pyproj import Geod, Transformer
 import rasterio
+from Py1812 import P1812
+from pyproj import Geod, Transformer
 from rasterio.merge import merge as rasterio_merge
 from rasterio.transform import rowcol
-from shapely.geometry import LineString
 from rasterio.warp import transform as warp_transform
-import math
-from Py1812 import P1812
 
 # --- Configuration ---
 _cfg = configparser.ConfigParser()
@@ -167,7 +166,6 @@ def get_land_use(LU_file,path_df):
 
         row_idx, col_idx = rowcol(transform, x_native, y_native)
         height,width = raster_data.shape
-        sampled_values = []
         path_df["Land_Use"] = [
             raster_data[r, c] if 0 <= r < height and 0 <= c < width else None
             for r, c in zip(row_idx, col_idx)
@@ -251,8 +249,34 @@ if __name__ == "__main__":
 
 
 
-    Lb, Ep = P1812.bt_loss (f, p, d, h, R, zone, htg, hrg, pol, phi_t,  phi_r, \
-                           lam_t,  lam_r, pL = pL, sigmaL = sigmaL, Ptx = Ptx)
+    Lb, Ep = P1812.bt_loss(
+        f, p, d, h, R, zone, htg, hrg, pol, phi_t, phi_r,
+        lam_t, lam_r, pL=pL, sigmaL=sigmaL, Ptx=Ptx,
+    )
 
-    print("Path from: ", start_point," to ", end_point, " - Predicted path loss: ", Lb, "Predicted field strength: ", Ep)
+    # Import inside the execution block to avoid circular import at module level
+    try:
+        from P1812CovCalc.az_el_to_rx import analyze_rf_profile
+    except ImportError:
+        from az_el_to_rx import analyze_rf_profile
+
+    _az_coords = list(zip(
+        df_path_elevations['Latitude_DD'],
+        df_path_elevations['Longitude_DD'],
+    ))
+    _az_elevations = df_path_elevations['Elevation'].tolist()
+    _az_elevations[0] += htg
+    _az_elevations[-1] += hrg
+    az_el = analyze_rf_profile(_az_coords, _az_elevations)
+
+    print('Path from:', start_point, 'to', end_point)
+    print(f'  Predicted path loss:       {Lb:.2f} dB')
+    print(f'  Predicted field strength:  {Ep:.2f} dBuV/m')
+    print(f'  Azimuth to receive site:   {az_el["end_azimuth_deg"]:.2f}°')
+    print(f'  Elevation to receive site: {az_el["end_elevation_angle_deg"]:.4f}°')
+    if not az_el['is_end_point_controlling']:
+        print('  Path obstructed:')
+        print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
+        print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
+        print(f'    Required max angle: {az_el["max_elevation_angle_deg"]:.4f}°')
 
