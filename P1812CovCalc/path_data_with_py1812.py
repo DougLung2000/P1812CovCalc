@@ -288,7 +288,9 @@ if __name__ == "__main__":
     print(f'  Predicted field strength:  {Ep:.2f} dBuV/m')
     print(f'  Azimuth to receive site:   {az_el["end_azimuth_deg"]:.2f}°')
     print(f'  Elevation to receive site: {az_el["end_elevation_angle_deg"]:.4f}°')
-    print(f'  Relative field strength:   {rel_field:.6f}')
+    print(f'  Azimuth pattern field:     {rel_field["azimuth"]:.6f}')
+    print(f'  Elevation pattern field:   {rel_field["elevation"]:.6f}')
+    print(f'  Relative field strength:   {rel_field["combined"]:.6f}')
     if not az_el['is_end_point_controlling']:
         print('  Path obstructed:')
         print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')

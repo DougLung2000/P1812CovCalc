@@ -101,7 +101,7 @@ def get_tilted_field_cubic(
 
     # 3. Handle data boundary constraints safely
     if lookup_el < np.min(el_angles) or lookup_el > np.max(el_angles):
-        return 0.0
+        return {'azimuth': 0.0, 'elevation': 0.0, 'combined': 0.0}
 
     # 4. Cubic Spline Interpolation for Azimuth (with wrap-around handling)
     # To handle 360° periodic wrapping smoothly in cubic space, pad the boundaries
@@ -124,9 +124,9 @@ def get_tilted_field_cubic(
     # Clamp outputs to avoid any mathematical overshoot drops below zero near nulls
     E_az = max(0.0, E_az)
     E_el = max(0.0, E_el)
-    print(E_az,E_el)
+    print(E_az, E_el)
 
-    return E_az * E_el
+    return {'azimuth': E_az, 'elevation': E_el, 'combined': E_az * E_el}
 
 # --- Execution Demonstration Code ---
 if __name__ == "__main__":
@@ -135,10 +135,12 @@ if __name__ == "__main__":
     g_hdg, g_el = 222.06, 3.622
     ant_hdg, ant_tilt = 220.0, 1.0
 
-    field_strength = get_tilted_field_cubic(g_hdg, g_el, ant_hdg, ant_tilt)
+    result = get_tilted_field_cubic(g_hdg, g_el, ant_hdg, ant_tilt)
 
     print("=== Advanced Cubic Spline Interpolation Output ===")
     print(f"Target Coordinate Query : Heading {g_hdg}°, Elevation {g_el}°")
     print(f"Antenna Mount Profile   : Facing {ant_hdg}°, Tilted Down {ant_tilt}°")
-    print(f"--------------------------------------------------")
-    print(f"Resulting Relative Field Strength Value: {field_strength:.6f}")
+    print("--------------------------------------------------")
+    print(f"Azimuth pattern field   : {result['azimuth']:.6f}")
+    print(f"Elevation pattern field : {result['elevation']:.6f}")
+    print(f"Combined relative field : {result['combined']:.6f}")
