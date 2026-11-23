@@ -8,7 +8,10 @@ try:
 except ImportError:
     import sys as _sys
     _sys.path.insert(0, str(Path(__file__).parent.parent))
-    from P1812CovCalc.path_data_with_py1812 import extract_elevation_along_path, find_tif_tiles
+    from P1812CovCalc.path_data_with_py1812 import (
+        extract_elevation_along_path,
+        find_tif_tiles,
+    )
 
 # Need to modify to add antenna heights at each end
 # Add tx antenna height to first elevation in list
@@ -112,24 +115,27 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
     max_elevation_angle = end_elevation_angle
     controlling_point_idx = len(coords) - 1
     is_obstructed = False
-    
+    first_obstruction_idx = None
+
     for i in range(1, len(coords)):
         d_i = distances[i]
         h_i = elevations[i]
-        
+
         # Adjust for curvature and refraction
         h_i_adjusted = h_i - (d_i**2 / (2 * re))
-        
+
         # Calculate angle to this specific terrain point
         delta_h_i = h_i_adjusted - start_alt
         angle_to_point = math.degrees(math.atan2(delta_h_i, d_i))
-        
+
         # Calculate the theoretical LOS height to check if it blocks the final destination
         if i < len(coords) - 1:
             los_height_here = start_alt + (delta_h_end / total_distance) * d_i
             if h_i_adjusted > los_height_here:
                 is_obstructed = True
-        
+                if first_obstruction_idx is None:
+                    first_obstruction_idx = i
+
         # Track the absolute worst-case (highest) elevation angle required
         if angle_to_point > max_elevation_angle:
             max_elevation_angle = angle_to_point
@@ -144,15 +150,20 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
     max_elevation_angle = -(max_elevation_angle)
 
 
+    first_obs_km = (
+        distances[first_obstruction_idx] / 1000.0
+        if first_obstruction_idx is not None else None
+    )
     return {
         "is_obstructed": is_obstructed,
+        "first_obstruction_distance_km": first_obs_km,
         "distance_to_end_km": total_distance / 1000.0,
         "end_elevation_angle_deg": end_elevation_angle,
         "end_azimuth_deg": end_azimuth,
         "max_elevation_angle_deg": max_elevation_angle,
         "controlling_azimuth_deg": controlling_azimuth,
         "controlling_distance_km": distances[controlling_point_idx] / 1000.0,
-        "is_end_point_controlling": (controlling_point_idx == len(coords) - 1)
+        "is_end_point_controlling": (controlling_point_idx == len(coords) - 1),
     }
 
 if __name__ == "__main__":
@@ -186,7 +197,10 @@ if __name__ == "__main__":
         print(f"Baseline Endpoint Depression Angle: {res['end_elevation_angle_deg']:.4f}°")
         print(f"Physical Path Status: {'[BLOCKED]' if res['is_obstructed'] else '[CLEAR]'}")
 
-        print(f"\n--- CONTROLLING PROFILE POINT (Highest Required Angle) ---")
+        if res['is_obstructed']:
+            print(f"First Obstruction Distance: {res['first_obstruction_distance_km']:.2f} km")
+
+        print("\n--- CONTROLLING PROFILE POINT (Highest Required Angle) ---")
         print(f"Absolute Greatest Depression Angle: {res['max_elevation_angle_deg']:.4f}°")
         print(f"Azimuth to Controlling Point: {res['controlling_azimuth_deg']:.2f}°")
         print(f"Distance to Controlling Point: {res['controlling_distance_km']:.2f} km")
@@ -196,5 +210,5 @@ if __name__ == "__main__":
         else:
             print("-> WARNING: An intermediate terrain obstacle dictates the highest angle.")
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print(f"Error handling path data analysis: {e}")
