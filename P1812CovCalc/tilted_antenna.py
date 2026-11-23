@@ -87,17 +87,15 @@ def get_tilted_field_cubic(
     az_angles, az_fields = load_pattern_csv(azimuth_file)
     el_angles, el_fields = load_pattern_csv(elevation_file)
 
-    # 2. Compute local compass angles
+    # 2. Compute local compass angles.
+    # global_elevation uses positive=depression; global_to_local_compass_angles
+    # expects positive=above-horizontal, so negate on input and output.
     local_hdg, local_el = global_to_local_compass_angles(
-        global_heading, global_elevation, antenna_heading, tilt_down_angle
+        global_heading, -global_elevation, antenna_heading, tilt_down_angle
     )
-
-    # Convert standard mathematical elevation (positive up) to your data convention (positive down)
-    # Gave incorrect result with standard csv file format - due to depression angle being positive?
-
-    #lookup_el = -local_el
-    lookup_el = local_el
-    print("lookup_el = ",lookup_el)
+    # Convert local_el back to the CSV convention: positive = depression.
+    lookup_el = -local_el
+    print("lookup_el = ", lookup_el)
 
     # 3. Handle data boundary constraints safely
     if lookup_el < np.min(el_angles) or lookup_el > np.max(el_angles):
