@@ -179,7 +179,7 @@ if __name__ == "__main__":
     with open(Path(__file__).parent.parent / 'receive_locations.csv', newline='') as _f:
         _row = next(csv.DictReader(_f))
     end_point = (float(_row['longitude']), float(_row['latitude']))
-    rx_hgt = 3.28
+    rx_hgt = float(_row['rcv_ant_hgt'])
     interval = 100
 
     try:

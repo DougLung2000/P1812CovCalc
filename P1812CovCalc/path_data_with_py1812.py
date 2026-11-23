@@ -29,6 +29,7 @@ start_point = (float(_lon), float(_lat))
 with open(Path(__file__).parent.parent / 'receive_locations.csv', newline='') as _f:
     _row = next(csv.DictReader(_f))
 end_point = (float(_row['longitude']), float(_row['latitude']))
+hrg = float(_row['rcv_ant_hgt'])  # Receive antenna height above ground (m)
 interval = 100  # Sampling steps in meters
 # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
 climatic_zone = 4
@@ -36,7 +37,6 @@ climatic_zone = 4
 # Facility
 f = float(_cfg['transmitter']['frequency_ghz'])
 htg = float(_cfg['transmitter']['antenna_height_agl_m'])
-hrg = 4.3  # Receive antenna height above ground (m)
 pol = 1  # 1 - Horizontal, 2 - Vertical
 pL = 50  # Location percentage for which basic transmission loss not exceeded
 sigmaL = 5.5  # Location variability - 5.5 dB used for planning broadcasting DTT
