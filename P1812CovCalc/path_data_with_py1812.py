@@ -14,27 +14,30 @@ from Py1812 import P1812
 
 # --- Configuration ---
 _cfg = configparser.ConfigParser()
-_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
+_cfg.read([
+    Path(__file__).parent.parent / 'file_paths.conf',
+    Path(__file__).parent.parent / 'transmitter.conf',
+])
 tif_file = _cfg['paths']['tif_file']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
+_lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
+start_point = (float(_lon), float(_lat))
 
 # Path
-start_point = (-118.065278, 34.225556)  # KNBC Tower Longitude, Latitude
 end_point = (-118.259233, 34.047291)    # Bloc Mall Downtown LA Longitude, Latitude
 interval = 100  # Sampling steps in meters
 # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
 climatic_zone = 4
 
 # Facility
-# Frequency in GHz
-f = 0.605
-htg = 160 # Transmit antenna height above ground (m)
-hrg = 4.3 # Receive antenna height above ground (m)
-pol = 1 # 1 - Horizontal, 2 - Vertical)
-pL =  50 # Location percentage for which basic transmission loss not exceeded
-sigmaL = 5.5 # Location variability - 5.5 dB used for planning broadcasting DTT
-Ptx = 1000 # Transmit ERP (kW)
+f = float(_cfg['transmitter']['frequency_ghz'])
+htg = float(_cfg['transmitter']['antenna_height_agl_m'])
+hrg = 4.3  # Receive antenna height above ground (m)
+pol = 1  # 1 - Horizontal, 2 - Vertical
+pL = 50  # Location percentage for which basic transmission loss not exceeded
+sigmaL = 5.5  # Location variability - 5.5 dB used for planning broadcasting DTT
+Ptx = float(_cfg['transmitter']['erp_kw'])
 
 # Coordinates from start_point & end_point added in execution section
 
