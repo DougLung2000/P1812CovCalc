@@ -276,11 +276,19 @@ if __name__ == "__main__":
     except ImportError:
         from tilted_antenna import get_tilted_field_cubic
 
+    # Use first obstruction angles for pattern lookup when path is blocked;
+    # the signal diffracts at the obstacle so the incident direction matters.
+    if az_el['is_obstructed']:
+        pattern_az = az_el['first_obstruction_azimuth_deg']
+        pattern_el = az_el['first_obstruction_elevation_angle_deg']
+        pattern_target = 'first obstruction'
+    else:
+        pattern_az = az_el['end_azimuth_deg']
+        pattern_el = az_el['end_elevation_angle_deg']
+        pattern_target = 'receive site'
+
     rel_field = get_tilted_field_cubic(
-        az_el['end_azimuth_deg'],
-        az_el['end_elevation_angle_deg'],
-        ant_heading,
-        ant_tilt,
+        pattern_az, pattern_el, ant_heading, ant_tilt,
     )
 
     print('Path from:', start_point, 'to', end_point)
@@ -288,6 +296,9 @@ if __name__ == "__main__":
     print(f'  Predicted field strength:  {Ep:.2f} dBuV/m')
     print(f'  Azimuth to receive site:   {az_el["end_azimuth_deg"]:.2f}°')
     print(f'  Elevation to receive site: {az_el["end_elevation_angle_deg"]:.4f}°')
+    print(f'  Pattern evaluated toward:  {pattern_target}')
+    print(f'    Azimuth:  {pattern_az:.2f}°')
+    print(f'    Elevation:{pattern_el:.4f}°')
     print(f'  Azimuth pattern field:     {rel_field["azimuth"]:.6f}')
     print(f'  Elevation pattern field:   {rel_field["elevation"]:.6f}')
     print(f'  Relative field strength:   {rel_field["combined"]:.6f}')

@@ -116,6 +116,7 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
     controlling_point_idx = len(coords) - 1
     is_obstructed = False
     first_obstruction_idx = None
+    first_obstruction_angle = None  # raw angle (positive = above horizon) at first obstruction
 
     for i in range(1, len(coords)):
         d_i = distances[i]
@@ -135,6 +136,7 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
                 is_obstructed = True
                 if first_obstruction_idx is None:
                     first_obstruction_idx = i
+                    first_obstruction_angle = angle_to_point
 
         # Track the absolute worst-case (highest) elevation angle required
         if angle_to_point > max_elevation_angle:
@@ -143,20 +145,34 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
 
     # 3. Gather details on the point setting the maximum angle
     controlling_coord = coords[controlling_point_idx]
-    controlling_azimuth = calculate_rf_bearing(start_coord[0], start_coord[1], controlling_coord[0], controlling_coord[1])
+    controlling_azimuth = calculate_rf_bearing(
+        start_coord[0], start_coord[1],
+        controlling_coord[0], controlling_coord[1],
+    )
 
-    #4. Invert elevation angles to reflect convention of showing depression (down) angles as positive
+    # 4. Gather details on first obstruction point (if any)
+    if first_obstruction_idx is not None:
+        first_obs_coord = coords[first_obstruction_idx]
+        first_obs_azimuth = calculate_rf_bearing(
+            start_coord[0], start_coord[1],
+            first_obs_coord[0], first_obs_coord[1],
+        )
+        first_obs_km = distances[first_obstruction_idx] / 1000.0
+        first_obs_el_deg = -(first_obstruction_angle)
+    else:
+        first_obs_azimuth = None
+        first_obs_km = None
+        first_obs_el_deg = None
+
+    # 5. Invert elevation angles: positive = depression (looking down)
     end_elevation_angle = -(end_elevation_angle)
     max_elevation_angle = -(max_elevation_angle)
 
-
-    first_obs_km = (
-        distances[first_obstruction_idx] / 1000.0
-        if first_obstruction_idx is not None else None
-    )
     return {
         "is_obstructed": is_obstructed,
         "first_obstruction_distance_km": first_obs_km,
+        "first_obstruction_azimuth_deg": first_obs_azimuth,
+        "first_obstruction_elevation_angle_deg": first_obs_el_deg,
         "distance_to_end_km": total_distance / 1000.0,
         "end_elevation_angle_deg": end_elevation_angle,
         "end_azimuth_deg": end_azimuth,
