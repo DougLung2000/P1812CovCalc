@@ -6,8 +6,9 @@ Run `python -m P1812CovCalc` to execute the full path-loss workflow.
 from P1812CovCalc.path_data_with_py1812 import (
     clutter_to_height,
     extract_elevation_along_path,
+    find_tif_tiles,
     get_land_use,
 )
 
-__all__ = ["extract_elevation_along_path", "get_land_use", "clutter_to_height"]
+__all__ = ["extract_elevation_along_path", "find_tif_tiles", "get_land_use", "clutter_to_height"]
 __version__ = "0.1.0"

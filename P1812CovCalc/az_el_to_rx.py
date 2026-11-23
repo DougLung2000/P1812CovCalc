@@ -1,5 +1,14 @@
+import configparser
 import csv
 import math
+from pathlib import Path
+
+try:
+    from .path_data_with_py1812 import extract_elevation_along_path, find_tif_tiles
+except ImportError:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).parent.parent))
+    from P1812CovCalc.path_data_with_py1812 import extract_elevation_along_path, find_tif_tiles
 
 # Need to modify to add antenna heights at each end
 # Add tx antenna height to first elevation in list
@@ -147,13 +156,29 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
     }
 
 if __name__ == "__main__":
-    csv_filename = "path_elevation_profile(USGS).csv"
-    tx_hgt = 160
+    _cfg = configparser.ConfigParser()
+    _cfg.read([
+        Path(__file__).parent.parent / 'file_paths.conf',
+        Path(__file__).parent.parent / 'transmitter.conf',
+    ])
+    tif_dir = _cfg['paths']['tif_dir']
+    tx_hgt = float(_cfg['transmitter']['antenna_height_agl_m'])
+    _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
+    start_point = (float(_lon), float(_lat))
+    with open(Path(__file__).parent.parent / 'receive_locations.csv', newline='') as _f:
+        _row = next(csv.DictReader(_f))
+    end_point = (float(_row['longitude']), float(_row['latitude']))
     rx_hgt = 3.28
+    interval = 100
 
     try:
-        sample_coords, sample_elevations = load_path_from_csv(csv_filename, tx_hgt, rx_hgt)
-        res = analyze_rf_profile(sample_coords, sample_elevations)
+        tif_files = find_tif_tiles(tif_dir, start_point, end_point)
+        df = extract_elevation_along_path(tif_files, start_point, end_point, interval)
+        coords = list(zip(df['Latitude_DD'], df['Longitude_DD']))
+        elevations = df['Elevation'].tolist()
+        elevations[0] += tx_hgt
+        elevations[-1] += rx_hgt
+        res = analyze_rf_profile(coords, elevations)
 
         print("--- PATH ANALYSIS RESULTS ---")
         print(f"Total Distance to End: {res['distance_to_end_km']:.2f} km")

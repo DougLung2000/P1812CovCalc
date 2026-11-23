@@ -1,11 +1,13 @@
 import configparser
 import csv
+import glob
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from pyproj import Geod, Transformer
 import rasterio
+from rasterio.merge import merge as rasterio_merge
 from rasterio.transform import rowcol
 from shapely.geometry import LineString
 from rasterio.warp import transform as warp_transform
@@ -18,7 +20,7 @@ _cfg.read([
     Path(__file__).parent.parent / 'file_paths.conf',
     Path(__file__).parent.parent / 'transmitter.conf',
 ])
-tif_file = _cfg['paths']['tif_file']
+tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
@@ -47,20 +49,43 @@ Ptx = float(_cfg['transmitter']['erp_kw'])
 p = 50
 
 
-def extract_elevation_along_path(
-    tif_path, start_lonlat, end_lonlat, interval_meters):
+def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
+    """Return sorted list of USGS 1-arc-second DEM tile paths covering the path.
 
-    """Extracts elevation from a GeoTIFF at regular meter intervals along a path.
+    Tiles are named USGS_1_n{N}w{W}_*.tif where N,W are the northwest corner
+    of the 1x1-degree grid cell (N = north latitude, W = west longitude).
+    """
+    lons = [start_lonlat[0], end_lonlat[0]]
+    lats = [start_lonlat[1], end_lonlat[1]]
+    tif_dir = Path(tif_dir)
+    tiles = []
+    for tile_lat in range(math.ceil(min(lats)), math.ceil(max(lats)) + 1):
+        for tile_lon in range(math.ceil(-max(lons)), math.ceil(-min(lons)) + 1):
+            pattern = str(tif_dir / f'USGS_1_n{tile_lat}w{tile_lon}_*.tif')
+            matches = glob.glob(pattern)
+            if not matches:
+                raise FileNotFoundError(
+                    f'No USGS DEM tile found for n{tile_lat}w{tile_lon} in {tif_dir}'
+                )
+            tiles.extend(sorted(matches))
+    return tiles
 
+
+def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters):
+    """Extracts elevation from one or more GeoTIFFs at regular intervals along a path.
+
+    tif_paths: a single file path or list of paths (multiple tiles are merged).
     Inputs must be in (Longitude, Latitude) decimal degrees format.
     """
+    if isinstance(tif_paths, (str, Path)):
+        tif_paths = [tif_paths]
+
     # 1. Setup Geod for highly accurate ellipsoidal distance (WGS84)
     geod = Geod(ellps="WGS84")
 
     lon1, lat1 = start_lonlat[0], start_lonlat[1]
     lon2, lat2 = end_lonlat[0], end_lonlat[1]
 
-    # Calculate true forward azimuth, back azimuth, and ellipsoidal distance
     _, _, total_distance = geod.inv(lon1, lat1, lon2, lat2)
 
     # 2. Generate regular distance intervals
@@ -71,55 +96,57 @@ def extract_elevation_along_path(
     print(f"Calculated Path Distance: {total_distance / 1000:.2f} km")
     print(f"Sampling {len(distances)} positions...")
 
-    # Calculate the exact lon/lat coordinates for every step along the great circle path
     path_coords = geod.npts(lon1, lat1, lon2, lat2, npts=len(distances) - 2)
-    # npts excludes start and end points, so we insert them manually
     all_lons = [lon1] + [p[0] for p in path_coords] + [lon2]
     all_lats = [lat1] + [p[1] for p in path_coords] + [lat2]
 
-    # 3. Read GeoTIFF
-    with rasterio.open(tif_path) as src:
-        elevation_data = src.read(1)
+    # 3. Load elevation raster (merge tiles if more than one)
+    if len(tif_paths) == 1:
+        with rasterio.open(tif_paths[0]) as src:
+            elevation_data = src.read(1)
+            tif_crs = src.crs
+            tif_transform = src.transform
+            tif_height, tif_width = src.height, src.width
+    else:
+        datasets = [rasterio.open(p) for p in tif_paths]
+        try:
+            merged, tif_transform = rasterio_merge(datasets)
+            elevation_data = merged[0]
+            tif_crs = datasets[0].crs
+            tif_height, tif_width = elevation_data.shape
+        finally:
+            for ds in datasets:
+                ds.close()
 
-        # Setup transformer from standard Lat/Lon (EPSG:4326) to your DEM's native projection
-        geo_to_tif = Transformer.from_crs("EPSG:4326", src.crs, always_xy=True)
+    geo_to_tif = Transformer.from_crs("EPSG:4326", tif_crs, always_xy=True)
 
-        # Debugging step: Check if the first point fits inside the native DEM boundaries
-        test_tif_x, test_tif_y = geo_to_tif.transform(lon1, lat1)
-        test_row, test_col = src.index(test_tif_x, test_tif_y)
+    test_x, test_y = geo_to_tif.transform(lon1, lat1)
+    test_row, test_col = rowcol(tif_transform, test_x, test_y)
+    print(f"DEM Image Dimensions: Height={tif_height}, Width={tif_width}")
+    print(f"Mapped Start Pixel -> Row: {test_row}, Col: {test_col}")
+    if not (0 <= test_row < tif_height and 0 <= test_col < tif_width):
+        print("WARNING: Start coordinates map outside the DEM boundaries.\n")
 
-        print(
-            f"DEM Image Dimensions: Height={src.height}, Width={src.width}"
-        )
-        print(f"Mapped Start Pixel -> Row: {test_row}, Col: {test_col}")
-        if not (0 <= test_row < src.height and 0 <= test_col < src.width):
-            print(
-                "⚠️ WARNING: Your coordinates map entirely OUTSIDE the boundaries of this DEM file!\n"
-            )
+    # 4. Extract elevation along the route
+    extracted_data = []
+    for i, dist in enumerate(distances):
+        lon_deg = all_lons[i]
+        lat_deg = all_lats[i]
 
-        extracted_data = []
+        tif_x, tif_y = geo_to_tif.transform(lon_deg, lat_deg)
+        r, c = rowcol(tif_transform, tif_x, tif_y)
 
-        # 4. Extract data along the route
-        for i, dist in enumerate(distances):
-            lon_deg = all_lons[i]
-            lat_deg = all_lats[i]
+        if 0 <= r < tif_height and 0 <= c < tif_width:
+            val = elevation_data[r, c]
+        else:
+            val = np.nan
 
-            # Map coordinates straight to target DEM projection
-            tif_x, tif_y = geo_to_tif.transform(lon_deg, lat_deg)
-            row, col = src.index(tif_x, tif_y)
-
-            # Boundary checking
-            if 0 <= row < src.height and 0 <= col < src.width:
-                val = elevation_data[row, col]
-            else:
-                val = np.nan
-
-            extracted_data.append({
-                "Distance_KM": round(dist/1000, 2),
-                "Longitude_DD": lon_deg,
-                "Latitude_DD": lat_deg,
-                "Elevation": val,
-            })
+        extracted_data.append({
+            "Distance_KM": round(dist / 1000, 2),
+            "Longitude_DD": lon_deg,
+            "Latitude_DD": lat_deg,
+            "Elevation": val,
+        })
 
     return pd.DataFrame(extracted_data)
 
@@ -159,7 +186,8 @@ def clutter_to_height(conversion_file,path_df):
 
 if __name__ == "__main__":
     # Execute 
-    df_path_elevations = extract_elevation_along_path(tif_file, start_point, end_point, interval)
+    tif_files = find_tif_tiles(tif_dir, start_point, end_point)
+    df_path_elevations = extract_elevation_along_path(tif_files, start_point, end_point, interval)
 
     # Preview results
     print(df_path_elevations.head(10))
