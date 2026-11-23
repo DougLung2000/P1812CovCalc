@@ -41,6 +41,8 @@ pol = 1  # 1 - Horizontal, 2 - Vertical
 pL = 50  # Location percentage for which basic transmission loss not exceeded
 sigmaL = 5.5  # Location variability - 5.5 dB used for planning broadcasting DTT
 Ptx = float(_cfg['transmitter']['erp_kw'])
+ant_heading = float(_cfg['transmitter']['antenna_heading_deg'])
+ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
 
 # Coordinates from start_point & end_point added in execution section
 
@@ -269,11 +271,24 @@ if __name__ == "__main__":
     _az_elevations[-1] += hrg
     az_el = analyze_rf_profile(_az_coords, _az_elevations)
 
+    try:
+        from P1812CovCalc.tilted_antenna import get_tilted_field_cubic
+    except ImportError:
+        from tilted_antenna import get_tilted_field_cubic
+
+    rel_field = get_tilted_field_cubic(
+        az_el['end_azimuth_deg'],
+        az_el['end_elevation_angle_deg'],
+        ant_heading,
+        ant_tilt,
+    )
+
     print('Path from:', start_point, 'to', end_point)
     print(f'  Predicted path loss:       {Lb:.2f} dB')
     print(f'  Predicted field strength:  {Ep:.2f} dBuV/m')
     print(f'  Azimuth to receive site:   {az_el["end_azimuth_deg"]:.2f}°')
     print(f'  Elevation to receive site: {az_el["end_elevation_angle_deg"]:.4f}°')
+    print(f'  Relative field strength:   {rel_field:.6f}')
     if not az_el['is_end_point_controlling']:
         print('  Path obstructed:')
         print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
