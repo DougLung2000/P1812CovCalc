@@ -1,7 +1,13 @@
 """P1812CovCalc — ITU-R P.1812 path loss and field strength calculation.
 
-Functions are defined in Path_data_with_Py1812. Import them directly when
-using as a library; run `python -m P1812CovCalc` to execute the full workflow.
+Run `python -m P1812CovCalc` to execute the full path-loss workflow.
 """
 
+from P1812CovCalc.path_data_with_py1812 import (
+    clutter_to_height,
+    extract_elevation_along_path,
+    get_land_use,
+)
+
+__all__ = ["extract_elevation_along_path", "get_land_use", "clutter_to_height"]
 __version__ = "0.1.0"

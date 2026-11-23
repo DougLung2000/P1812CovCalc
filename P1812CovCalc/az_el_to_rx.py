@@ -146,29 +146,30 @@ def analyze_rf_profile(coords, elevations, k=4/3, earth_radius_m=6371000):
         "is_end_point_controlling": (controlling_point_idx == len(coords) - 1)
     }
 
-csv_filename = "path_elevation_profile(USGS).csv"
-tx_hgt = 160
-rx_hgt = 3.28 
+if __name__ == "__main__":
+    csv_filename = "path_elevation_profile(USGS).csv"
+    tx_hgt = 160
+    rx_hgt = 3.28
 
-try:
-    sample_coords, sample_elevations = load_path_from_csv(csv_filename,tx_hgt,rx_hgt)
-    res = analyze_rf_profile(sample_coords, sample_elevations)
+    try:
+        sample_coords, sample_elevations = load_path_from_csv(csv_filename, tx_hgt, rx_hgt)
+        res = analyze_rf_profile(sample_coords, sample_elevations)
 
-    print("--- PATH ANALYSIS RESULTS ---")
-    print(f"Total Distance to End: {res['distance_to_end_km']:.2f} km")
-    print(f"Baseline Endpoint Azimuth: {res['end_azimuth_deg']:.2f}°")
-    print(f"Baseline Endpoint Depression Angle: {res['end_elevation_angle_deg']:.4f}°")
-    print(f"Physical Path Status: {'[BLOCKED]' if res['is_obstructed'] else '[CLEAR]'}")
+        print("--- PATH ANALYSIS RESULTS ---")
+        print(f"Total Distance to End: {res['distance_to_end_km']:.2f} km")
+        print(f"Baseline Endpoint Azimuth: {res['end_azimuth_deg']:.2f}°")
+        print(f"Baseline Endpoint Depression Angle: {res['end_elevation_angle_deg']:.4f}°")
+        print(f"Physical Path Status: {'[BLOCKED]' if res['is_obstructed'] else '[CLEAR]'}")
 
-    print(f"\n--- CONTROLLING PROFILE POINT (Highest Required Angle) ---")
-    print(f"Absolute Greatest Depression Angle: {res['max_elevation_angle_deg']:.4f}°")
-    print(f"Azimuth to Controlling Point: {res['controlling_azimuth_deg']:.2f}°")
-    print(f"Distance to Controlling Point: {res['controlling_distance_km']:.2f} km")
+        print(f"\n--- CONTROLLING PROFILE POINT (Highest Required Angle) ---")
+        print(f"Absolute Greatest Depression Angle: {res['max_elevation_angle_deg']:.4f}°")
+        print(f"Azimuth to Controlling Point: {res['controlling_azimuth_deg']:.2f}°")
+        print(f"Distance to Controlling Point: {res['controlling_distance_km']:.2f} km")
 
-    if res['is_end_point_controlling']:
-        print("-> The end point is clear and dictates the highest angle.")
-    else:
-        print("-> WARNING: An intermediate terrain obstacle dictates the highest angle.")
+        if res['is_end_point_controlling']:
+            print("-> The end point is clear and dictates the highest angle.")
+        else:
+            print("-> WARNING: An intermediate terrain obstacle dictates the highest angle.")
 
-except Exception as e:
-    print(f"Error handling path data analysis: {e}")
+    except Exception as e:
+        print(f"Error handling path data analysis: {e}")
