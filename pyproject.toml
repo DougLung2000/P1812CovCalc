@@ -16,6 +16,7 @@ dependencies = [
     "scipy",
     "Py1812",
 ]
-"""Resume this session with:
-claude --resume 221f456f-eaf8-444e-b2e5-e892521903df
-"""
+
+[tool.ruff]
+# N999: package name starts with a digit — unavoidable for P1812CovCalc
+lint.ignore = ["N999"]

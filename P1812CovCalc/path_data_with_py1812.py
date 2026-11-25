@@ -7,10 +7,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import rasterio
+import rasterio.shutil as rasterio_shutil
 from Py1812 import P1812
 from pyproj import Geod, Transformer
+from rasterio.enums import Resampling
 from rasterio.merge import merge as rasterio_merge
-from rasterio.transform import rowcol
+from rasterio.transform import from_bounds, rowcol
+from rasterio.vrt import WarpedVRT
+from rasterio.warp import calculate_default_transform
 from rasterio.warp import transform as warp_transform
 
 # --- Configuration ---
@@ -174,6 +178,69 @@ def get_land_use(LU_file,path_df):
         ]    
     return(path_df)
 
+def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat):
+    """Return a cached NLCD crop covering the path, creating it if needed.
+
+    Looks in a 'cache' subdirectory next to lu_source. The cache filename
+    follows the USGS tile convention: n{N}w{W}_LC.tif for a single-tile
+    path, or n{Nmax}w{Wmax}_to_n{Nmin}w{Wmin}_LC.tif for multi-tile paths.
+    If no matching file is found the full NLCD source is cropped to the
+    path bounding box (with 0.01-degree padding) using the same WarpedVRT
+    method as Crop_NLCD.py.
+    """
+    lons = [start_lonlat[0], end_lonlat[0]]
+    lats = [start_lonlat[1], end_lonlat[1]]
+
+    tile_lats = list(range(math.ceil(min(lats)), math.ceil(max(lats)) + 1))
+    tile_lons = list(range(math.ceil(-max(lons)), math.ceil(-min(lons)) + 1))
+
+    if len(tile_lats) == 1 and len(tile_lons) == 1:
+        cache_name = f'n{tile_lats[0]}w{tile_lons[0]}_LC.tif'
+    else:
+        cache_name = (
+            f'n{max(tile_lats)}w{max(tile_lons)}'
+            f'_to_n{min(tile_lats)}w{min(tile_lons)}_LC.tif'
+        )
+
+    cache_dir = Path(lu_source).parent / 'cache'
+    cache_dir.mkdir(exist_ok=True)
+    cache_file = cache_dir / cache_name
+
+    if cache_file.exists():
+        print(f'Using cached NLCD: {cache_file.name}')
+        return cache_file
+
+    xmin = min(lons) - 0.01
+    ymin = min(lats) - 0.01
+    xmax = max(lons) + 0.01
+    ymax = max(lats) + 0.01
+
+    print(f'Creating NLCD cache: {cache_file.name}')
+    dst_crs = 'EPSG:4326'
+    with rasterio.open(lu_source) as src:
+        default_transform, _, _ = calculate_default_transform(
+            src.crs, dst_crs, src.width, src.height, *src.bounds
+        )
+        res_x = default_transform.a
+        res_y = -default_transform.e
+        dst_width = max(round((xmax - xmin) / res_x), 1)
+        dst_height = max(round((ymax - ymin) / res_y), 1)
+        dst_transform = from_bounds(xmin, ymin, xmax, ymax, dst_width, dst_height)
+        vrt_options = {
+            'crs': dst_crs,
+            'transform': dst_transform,
+            'width': dst_width,
+            'height': dst_height,
+            'resampling': Resampling.nearest,
+        }
+        with WarpedVRT(src, **vrt_options) as vrt:
+            rasterio_shutil.copy(
+                vrt, str(cache_file), driver='GTiff', COMPRESS='LZW',
+            )
+
+    return cache_file
+
+
 def clutter_to_height(conversion_file,path_df):
     c2h = {}
     with open(conversion_file, mode="r") as f:
@@ -216,7 +283,8 @@ if __name__ == "__main__":
         coordinates = (Longitude_points[i],Latitude_points[i])
         coords.append(coordinates)
 
-    df_path = get_land_use(LU_file, df_path_elevations)
+    nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point)
+    df_path = get_land_use(nlcd_file, df_path_elevations)
     # print(df_path.head(10))
 
     df_path = clutter_to_height(Clutter_height_lookup,df_path)
