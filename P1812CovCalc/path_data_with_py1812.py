@@ -390,12 +390,22 @@ if __name__ == "__main__":
             )
         )
     if _needs_rebuild:
+        if _study_existed:
+            _n = 1
+            while True:
+                _archive = study_file.with_name(
+                    f'{study_file.stem}_{_n}{study_file.suffix}'
+                )
+                if not _archive.exists():
+                    break
+                _n += 1
+            study_file.rename(_archive)
+            print(f'Renamed {study_file.name} to {_archive.name}')
         for col in ('field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'):
             if col not in df_rx.columns:
                 df_rx[col] = ''
         df_rx.to_csv(study_file, index=False)
-        verb = 'Updated' if _study_existed else 'Created'
-        print(f'{verb} {study_file.name} from {rx_file.name}')
+        print(f'Created {study_file.name} from {rx_file.name}')
     df_study = pd.read_csv(study_file)
     verbose = len(df_study) == 1
 
