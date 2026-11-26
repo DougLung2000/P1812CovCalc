@@ -263,7 +263,15 @@ if __name__ == "__main__":
     except ImportError:
         from tilted_antenna import get_tilted_field_cubic
 
+    rx_file = Path(__file__).parent.parent / 'receive_locations.csv'
     study_file = Path(__file__).parent.parent / 'study_locations.csv'
+    if not study_file.exists():
+        df_rx = pd.read_csv(rx_file)
+        for col in ('field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'):
+            if col not in df_rx.columns:
+                df_rx[col] = ''
+        df_rx.to_csv(study_file, index=False)
+        print(f'Created {study_file.name} from {rx_file.name}')
     df_study = pd.read_csv(study_file)
     verbose = len(df_study) == 1
 
