@@ -252,126 +252,133 @@ def clutter_to_height(conversion_file,path_df):
 
 
 if __name__ == "__main__":
-    # Execute 
-    tif_files = find_tif_tiles(tif_dir, start_point, end_point)
-    df_path_elevations = extract_elevation_along_path(tif_files, start_point, end_point, interval)
-
-    # Preview results
-    print(df_path_elevations.head(10))
-
-    # Save output
-    # df_path_elevations.to_csv('path_elevation_profile(USGS).csv', index=False)
-
-    # -------------   Land use data  ----------------
-
-    # Modify to get coordinates from pd.DataFrame(extracted_data)
-    Longitude_points = df_path_elevations['Longitude_DD'].to_list() 
-    Latitude_points = df_path_elevations['Latitude_DD'].to_list() 
-
-    print("Longitude Points: ",len(Longitude_points))
-    print("Latitude Points: ",len(Latitude_points))
-    # Get bounding box:  ### Modify to use dataframe
-    area_dim = (min(Longitude_points),min(Latitude_points),max(Longitude_points),max(Latitude_points))
-    print("Path boundaries: ", area_dim)
-    bounds = (math.floor(min(Longitude_points)),math.floor(min(Latitude_points)),\
-                math.ceil(max(Longitude_points)),math.ceil(max(Latitude_points)))
-    print("Boundary box setting: ",bounds)
-
-    ### Change to pandas.dataframe
-    coords = []
-    for i in range(len(Latitude_points)):
-        coordinates = (Longitude_points[i],Latitude_points[i])
-        coords.append(coordinates)
-
-    nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point)
-    df_path = get_land_use(nlcd_file, df_path_elevations)
-    # print(df_path.head(10))
-
-    df_path = clutter_to_height(Clutter_height_lookup,df_path)
-    # print(df_path.head(10))
-
-
-    # heights = clutter_to_height("/home/dl1/RF/Topo/Annual_NLCD_LndCov_2024_CU_C1V1/NLCD_Clutter_Heights_DL1.txt",clutter)
-
-    # Method to extra area of large Geotiff file for extracting:
-    # gdalwarp -te_srs EPSG:4326 -te -118.5 34.0 -118.0 34.5 Annual_NLCD_LndCov_2024_CU_C1V1.tif path.tif
-
-    # Calculate path loss and field strength
-    lam_t = start_point[0] # Transmitter longitude (deg)
-    phi_t = start_point[1] # Transmitter latitude (deg)
-    lam_r = end_point[0] # Receiver longitude (deg)
-    phi_r = end_point[1] # Receiver latitude (deg)
-
-    # Arrays to be replaced with dataframe data
-    d = df_path['Distance_KM'].to_numpy(dtype='d')
-    # Elevation above sea level (m)
-    h = df_path['Elevation'].to_numpy(dtype='d')
-    # Clutter heights (m) calculated from land-use database
-    R = df_path['Clutter_Height'].to_numpy(dtype='d')
-    # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
-    array_length = len(df_path)
-    zone = np.full(array_length, climatic_zone, dtype='d')
-
-    Lb, Ep = P1812.bt_loss(
-        f, p, d, h, R, zone, htg, hrg, pol, phi_t, phi_r,
-        lam_t, lam_r, pL=pL, sigmaL=sigmaL, Ptx=Ptx,
-    )
-
-    # Import inside the execution block to avoid circular import at module level
+    # Avoid circular import at module level
     try:
         from P1812CovCalc.az_el_to_rx import analyze_rf_profile
     except ImportError:
         from az_el_to_rx import analyze_rf_profile
-
-    _az_coords = list(zip(
-        df_path_elevations['Latitude_DD'],
-        df_path_elevations['Longitude_DD'],
-    ))
-    _az_elevations = df_path_elevations['Elevation'].tolist()
-    _az_elevations[0] += htg
-    _az_elevations[-1] += hrg
-    az_el = analyze_rf_profile(_az_coords, _az_elevations)
 
     try:
         from P1812CovCalc.tilted_antenna import get_tilted_field_cubic
     except ImportError:
         from tilted_antenna import get_tilted_field_cubic
 
-    # Use first obstruction angles for pattern lookup when path is blocked;
-    # the signal diffracts at the obstacle so the incident direction matters.
-    if az_el['is_obstructed']:
-        pattern_az = az_el['first_obstruction_azimuth_deg']
-        pattern_el = az_el['first_obstruction_elevation_angle_deg']
-        pattern_target = 'first obstruction'
-    else:
-        pattern_az = az_el['end_azimuth_deg']
-        pattern_el = az_el['end_elevation_angle_deg']
-        pattern_target = 'receive site'
+    study_file = Path(__file__).parent.parent / 'study_locations.csv'
+    df_study = pd.read_csv(study_file)
 
-    rel_field = get_tilted_field_cubic(
-        pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
-    )
+    for idx, _loc in df_study.iterrows():
+        end_point = (float(_loc['longitude']), float(_loc['latitude']))
+        hrg = float(_loc['rcv_ant_hgt'])
 
-    combined = rel_field['combined']
-    pattern_loss_db = 20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
-    Ep_with_pattern = Ep + pattern_loss_db
+        tif_files = find_tif_tiles(tif_dir, start_point, end_point)
+        df_path_elevations = extract_elevation_along_path(
+            tif_files, start_point, end_point, interval,
+        )
 
-    print('Path from:', start_point, 'to', end_point)
-    print(f'  Predicted path loss:          {Lb:.2f} dB')
-    print(f'  Predicted field strength:     {Ep:.2f} dBuV/m')
-    print(f'  Azimuth to receive site:      {az_el["end_azimuth_deg"]:.2f}°')
-    print(f'  Elevation to receive site:    {az_el["end_elevation_angle_deg"]:.4f}°')
-    print(f'  Pattern evaluated toward:     {pattern_target}')
-    print(f'    Azimuth:  {pattern_az:.2f}°')
-    print(f'    Elevation:{pattern_el:.4f}°')
-    print(f'  Azimuth pattern field:        {rel_field["azimuth"]:.6f}')
-    print(f'  Elevation pattern field:      {rel_field["elevation"]:.6f}')
-    print(f'  Relative field strength:      {rel_field["combined"]:.6f}')
-    print(f'  Field strength with pattern:  {Ep_with_pattern:.2f} dBuV/m')
-    if not az_el['is_end_point_controlling']:
-        print('  Path obstructed:')
-        print(f'    First obstruction:  {az_el["first_obstruction_distance_km"]:.2f} km')
-        print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
-        print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
+        # Preview results
+        print(df_path_elevations.head(10))
+
+        # -------------   Land use data  ----------------
+
+        # Modify to get coordinates from pd.DataFrame(extracted_data)
+        Longitude_points = df_path_elevations['Longitude_DD'].to_list()
+        Latitude_points = df_path_elevations['Latitude_DD'].to_list()
+
+        print("Longitude Points: ", len(Longitude_points))
+        print("Latitude Points: ", len(Latitude_points))
+        # Get bounding box:  ### Modify to use dataframe
+        area_dim = (
+            min(Longitude_points), min(Latitude_points),
+            max(Longitude_points), max(Latitude_points),
+        )
+        print("Path boundaries: ", area_dim)
+        bounds = (
+            math.floor(min(Longitude_points)), math.floor(min(Latitude_points)),
+            math.ceil(max(Longitude_points)), math.ceil(max(Latitude_points)),
+        )
+        print("Boundary box setting: ", bounds)
+
+        ### Change to pandas.dataframe
+        coords = []
+        for i in range(len(Latitude_points)):
+            coordinates = (Longitude_points[i], Latitude_points[i])
+            coords.append(coordinates)
+
+        nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point)
+        df_path = get_land_use(nlcd_file, df_path_elevations)
+
+        df_path = clutter_to_height(Clutter_height_lookup, df_path)
+
+        # Calculate path loss and field strength
+        lam_t = start_point[0]  # Transmitter longitude (deg)
+        phi_t = start_point[1]  # Transmitter latitude (deg)
+        lam_r = end_point[0]    # Receiver longitude (deg)
+        phi_r = end_point[1]    # Receiver latitude (deg)
+
+        # Arrays to be replaced with dataframe data
+        d = df_path['Distance_KM'].to_numpy(dtype='d')
+        h = df_path['Elevation'].to_numpy(dtype='d')
+        R = df_path['Clutter_Height'].to_numpy(dtype='d')
+        # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
+        zone = np.full(len(df_path), climatic_zone, dtype='d')
+
+        Lb, Ep = P1812.bt_loss(
+            f, p, d, h, R, zone, htg, hrg, pol, phi_t, phi_r,
+            lam_t, lam_r, pL=pL, sigmaL=sigmaL, Ptx=Ptx,
+        )
+
+        _az_coords = list(zip(
+            df_path_elevations['Latitude_DD'],
+            df_path_elevations['Longitude_DD'],
+        ))
+        _az_elevations = df_path_elevations['Elevation'].tolist()
+        _az_elevations[0] += htg
+        _az_elevations[-1] += hrg
+        az_el = analyze_rf_profile(_az_coords, _az_elevations)
+
+        # Use first obstruction angles for pattern lookup when path is blocked;
+        # the signal diffracts at the obstacle so the incident direction matters.
+        if az_el['is_obstructed']:
+            pattern_az = az_el['first_obstruction_azimuth_deg']
+            pattern_el = az_el['first_obstruction_elevation_angle_deg']
+            pattern_target = 'first obstruction'
+        else:
+            pattern_az = az_el['end_azimuth_deg']
+            pattern_el = az_el['end_elevation_angle_deg']
+            pattern_target = 'receive site'
+
+        rel_field = get_tilted_field_cubic(
+            pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
+        )
+
+        combined = rel_field['combined']
+        pattern_loss_db = (
+            20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
+        )
+        Ep_with_pattern = Ep + pattern_loss_db
+
+        print('Path from:', start_point, 'to', end_point)
+        print(f'  Predicted path loss:          {Lb:.2f} dB')
+        print(f'  Predicted field strength:     {Ep:.2f} dBuV/m')
+        print(f'  Azimuth to receive site:      {az_el["end_azimuth_deg"]:.2f}°')
+        print(f'  Elevation to receive site:    {az_el["end_elevation_angle_deg"]:.4f}°')
+        print(f'  Pattern evaluated toward:     {pattern_target}')
+        print(f'    Azimuth:  {pattern_az:.2f}°')
+        print(f'    Elevation:{pattern_el:.4f}°')
+        print(f'  Azimuth pattern field:        {rel_field["azimuth"]:.6f}')
+        print(f'  Elevation pattern field:      {rel_field["elevation"]:.6f}')
+        print(f'  Relative field strength:      {rel_field["combined"]:.6f}')
+        print(f'  Field strength with pattern:  {Ep_with_pattern:.2f} dBuV/m')
+        if not az_el['is_end_point_controlling']:
+            print('  Path obstructed:')
+            print(f'    First obstruction:  {az_el["first_obstruction_distance_km"]:.2f} km')
+            print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
+            print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
+
+        df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
+        df_study.at[idx, 'pattern_elevation_deg'] = round(pattern_el, 3)
+
+    df_study.to_csv(study_file, index=False)
+    print(f'\nResults written to {study_file.name}')
 
 
