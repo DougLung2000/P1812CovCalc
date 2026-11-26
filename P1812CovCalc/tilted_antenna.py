@@ -35,7 +35,7 @@ def global_to_local_compass_angles(global_heading, global_el, antenna_tilt_headi
     hdg_g = np.radians(global_heading)
     el_g = np.radians(global_el)
     ant_hdg = np.radians(antenna_tilt_heading)
-    t_dn = np.radians(tilt_down)
+    t_dn = np.radians(-tilt_down)
 
     # 1. Convert Compass Target Direction into a 3D Cartesian Unit Vector
     x_g = np.cos(el_g) * np.cos(hdg_g)
