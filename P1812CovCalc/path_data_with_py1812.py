@@ -149,7 +149,7 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
             val = np.nan
 
         extracted_data.append({
-            "Distance_KM": round(dist / 1000, 2),
+            "Distance_KM": dist / 1000,
             "Longitude_DD": lon_deg,
             "Latitude_DD": lat_deg,
             "Elevation": val,
