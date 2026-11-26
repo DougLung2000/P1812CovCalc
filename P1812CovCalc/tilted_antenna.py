@@ -78,16 +78,28 @@ def get_tilted_field_cubic(
     azimuth_file=None,
     elevation_file=None,
     verbose=True,
+    az_data=None,
+    el_data=None,
 ):
-    """Calculates relative field strength using smooth Cubic Spline interpolation."""
-    if azimuth_file is None:
-        azimuth_file = _cfg['paths']['azimuth_pattern']
-    if elevation_file is None:
-        elevation_file = _cfg['paths']['elevation_pattern']
+    """Calculates relative field strength using smooth Cubic Spline interpolation.
 
-    # 1. Load pattern files
-    az_angles, az_fields = load_pattern_csv(azimuth_file, verbose=verbose)
-    el_angles, el_fields = load_pattern_csv(elevation_file, verbose=verbose)
+    az_data / el_data: optional pre-loaded (angles, fields) tuples from
+    load_pattern_csv; when supplied, the CSV files are not read again.
+    """
+    # 1. Load pattern files (skip if pre-loaded data was supplied)
+    if az_data is not None:
+        az_angles, az_fields = az_data
+    else:
+        if azimuth_file is None:
+            azimuth_file = _cfg['paths']['azimuth_pattern']
+        az_angles, az_fields = load_pattern_csv(azimuth_file, verbose=verbose)
+
+    if el_data is not None:
+        el_angles, el_fields = el_data
+    else:
+        if elevation_file is None:
+            elevation_file = _cfg['paths']['elevation_pattern']
+        el_angles, el_fields = load_pattern_csv(elevation_file, verbose=verbose)
 
     # 2. Compute local compass angles.
     # global_elevation uses positive=depression; global_to_local_compass_angles

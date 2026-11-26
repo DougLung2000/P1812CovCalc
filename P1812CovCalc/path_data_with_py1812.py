@@ -76,11 +76,13 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     return tiles
 
 
-def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters, verbose=True):
+def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters, verbose=True, tif_cache=None):
     """Extracts elevation from one or more GeoTIFFs at regular intervals along a path.
 
     tif_paths: a single file path or list of paths (multiple tiles are merged).
     Inputs must be in (Longitude, Latitude) decimal degrees format.
+    tif_cache: optional dict for caching raster data across calls; populated on first
+    use and reused for paths that share the same tile set.
     """
     if isinstance(tif_paths, (str, Path)):
         tif_paths = [tif_paths]
@@ -106,13 +108,22 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
     all_lons = [lon1] + [p[0] for p in path_coords] + [lon2]
     all_lats = [lat1] + [p[1] for p in path_coords] + [lat2]
 
-    # 3. Load elevation raster (merge tiles if more than one)
-    if len(tif_paths) == 1:
+    # 3. Load elevation raster (merge tiles if more than one); use cache if provided
+    cache_key = tuple(sorted(str(p) for p in tif_paths))
+    if tif_cache is not None and cache_key in tif_cache:
+        elevation_data, tif_crs, tif_transform, tif_height, tif_width = (
+            tif_cache[cache_key]
+        )
+    elif len(tif_paths) == 1:
         with rasterio.open(tif_paths[0]) as src:
             elevation_data = src.read(1)
             tif_crs = src.crs
             tif_transform = src.transform
             tif_height, tif_width = src.height, src.width
+        if tif_cache is not None:
+            tif_cache[cache_key] = (
+                elevation_data, tif_crs, tif_transform, tif_height, tif_width
+            )
     else:
         datasets = [rasterio.open(p) for p in tif_paths]
         try:
@@ -123,6 +134,10 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
         finally:
             for ds in datasets:
                 ds.close()
+        if tif_cache is not None:
+            tif_cache[cache_key] = (
+                elevation_data, tif_crs, tif_transform, tif_height, tif_width
+            )
 
     geo_to_tif = Transformer.from_crs("EPSG:4326", tif_crs, always_xy=True)
 
@@ -159,26 +174,36 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
 
 # --- Add NLCD data and height ---
 
-def get_land_use(LU_file,path_df):
-    with rasterio.open(LU_file) as src:
-        raster_data = src.read(1)
-        transform = src.transform
-        raster_crs = src.crs
+def get_land_use(LU_file, path_df, nlcd_data_cache=None):
+    """Sample land-use codes along path_df from an NLCD raster.
 
-        x_native, y_native = warp_transform(
-            "EPSG:4326",
-            raster_crs,
-            path_df["Longitude_DD"].tolist(),
-            path_df["Latitude_DD"].tolist()
-        )
+    nlcd_data_cache: optional dict keyed by str(LU_file); populated on first
+    use and reused across calls that share the same NLCD tile.
+    """
+    lu_key = str(LU_file)
+    if nlcd_data_cache is not None and lu_key in nlcd_data_cache:
+        raster_data, transform, raster_crs = nlcd_data_cache[lu_key]
+    else:
+        with rasterio.open(LU_file) as src:
+            raster_data = src.read(1)
+            transform = src.transform
+            raster_crs = src.crs
+        if nlcd_data_cache is not None:
+            nlcd_data_cache[lu_key] = (raster_data, transform, raster_crs)
 
-        row_idx, col_idx = rowcol(transform, x_native, y_native)
-        height,width = raster_data.shape
-        path_df["Land_Use"] = [
-            raster_data[r, c] if 0 <= r < height and 0 <= c < width else None
-            for r, c in zip(row_idx, col_idx)
-        ]    
-    return(path_df)
+    x_native, y_native = warp_transform(
+        "EPSG:4326",
+        raster_crs,
+        path_df["Longitude_DD"].tolist(),
+        path_df["Latitude_DD"].tolist()
+    )
+    row_idx, col_idx = rowcol(transform, x_native, y_native)
+    height, width = raster_data.shape
+    path_df["Land_Use"] = [
+        raster_data[r, c] if 0 <= r < height and 0 <= c < width else None
+        for r, c in zip(row_idx, col_idx)
+    ]
+    return path_df
 
 def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
     """Return a cached NLCD crop covering the path, creating it if needed.
@@ -263,9 +288,9 @@ if __name__ == "__main__":
         from az_el_to_rx import analyze_rf_profile
 
     try:
-        from P1812CovCalc.tilted_antenna import get_tilted_field_cubic
+        from P1812CovCalc.tilted_antenna import get_tilted_field_cubic, load_pattern_csv
     except ImportError:
-        from tilted_antenna import get_tilted_field_cubic
+        from tilted_antenna import get_tilted_field_cubic, load_pattern_csv
 
     rx_file = Path(__file__).parent.parent / 'receive_locations.csv'
     study_file = Path(__file__).parent.parent / 'study_locations.csv'
@@ -279,13 +304,22 @@ if __name__ == "__main__":
     df_study = pd.read_csv(study_file)
     verbose = len(df_study) == 1
 
+    # Pre-load antenna pattern CSVs once; reused on every location iteration.
+    _az_data = load_pattern_csv(_cfg['paths']['azimuth_pattern'], verbose=verbose)
+    _el_data = load_pattern_csv(_cfg['paths']['elevation_pattern'], verbose=verbose)
+
+    # Shared raster caches; populated on first use, reused for the same tile set.
+    _tif_cache = {}
+    _nlcd_data_cache = {}
+
     for idx, _loc in df_study.iterrows():
         end_point = (float(_loc['longitude']), float(_loc['latitude']))
         hrg = float(_loc['rcv_ant_hgt'])
 
         tif_files = find_tif_tiles(tif_dir, start_point, end_point)
         df_path_elevations = extract_elevation_along_path(
-            tif_files, start_point, end_point, interval, verbose=verbose,
+            tif_files, start_point, end_point, interval,
+            verbose=verbose, tif_cache=_tif_cache,
         )
 
         if verbose:
@@ -317,7 +351,7 @@ if __name__ == "__main__":
             coords.append(coordinates)
 
         nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point, verbose=verbose)
-        df_path = get_land_use(nlcd_file, df_path_elevations)
+        df_path = get_land_use(nlcd_file, df_path_elevations, nlcd_data_cache=_nlcd_data_cache)
 
         df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
@@ -360,7 +394,8 @@ if __name__ == "__main__":
             pattern_target = 'receive site'
 
         rel_field = get_tilted_field_cubic(
-            pattern_az, pattern_el, ant_tilt_heading, ant_tilt, verbose=verbose,
+            pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
+            verbose=verbose, az_data=_az_data, el_data=_el_data,
         )
 
         combined = rel_field['combined']
