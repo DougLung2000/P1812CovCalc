@@ -8,6 +8,7 @@ from scipy.interpolate import CubicSpline
 
 _cfg = configparser.ConfigParser()
 _cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
+_cfg.read(Path(_cfg['paths']['study_folder']) / 'transmitter.conf')
 
 
 def load_pattern_csv(file_path, verbose=True):
