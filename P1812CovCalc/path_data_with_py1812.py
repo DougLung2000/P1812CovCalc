@@ -28,11 +28,12 @@ _cfg.read([
 tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
+study_folder = Path(_cfg['paths']['study_folder'])
 _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
 start_point = (float(_lon), float(_lat))
 
 # Path
-with open(Path(__file__).parent.parent / 'receive_locations.csv', newline='') as _f:
+with open(study_folder / 'receive_locations.csv', newline='') as _f:
     _row = next(csv.DictReader(_f))
 end_point = (float(_row['longitude']), float(_row['latitude']))
 hrg = float(_row['rcv_ant_hgt'])  # Receive antenna height above ground (m)
@@ -373,8 +374,9 @@ if __name__ == "__main__":
     except ImportError:
         from tilted_antenna import get_tilted_field_cubic, load_pattern_csv
 
-    rx_file = Path(__file__).parent.parent / 'receive_locations.csv'
-    study_file = Path(__file__).parent.parent / 'study_locations.csv'
+    study_folder.mkdir(parents=True, exist_ok=True)
+    rx_file = study_folder / 'receive_locations.csv'
+    study_file = study_folder / 'study_locations.csv'
     df_rx = pd.read_csv(rx_file)
     _study_existed = study_file.exists()
     _needs_rebuild = not _study_existed
