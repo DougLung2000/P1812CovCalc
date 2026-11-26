@@ -21,14 +21,12 @@ from rasterio.warp import transform as warp_transform
 
 # --- Configuration ---
 _cfg = configparser.ConfigParser()
-_cfg.read([
-    Path(__file__).parent.parent / 'file_paths.conf',
-    Path(__file__).parent.parent / 'transmitter.conf',
-])
+_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
+study_folder = Path(_cfg['paths']['study_folder'])
+_cfg.read(study_folder / 'transmitter.conf')
 tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
-study_folder = Path(_cfg['paths']['study_folder'])
 _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
 start_point = (float(_lon), float(_lat))
 
