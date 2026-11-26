@@ -1,21 +1,16 @@
 site_name,extra_info,longitude,latitude,rcv_ant_hgt,field_strength_with_pattern_dBuV_m,pattern_elevation_deg
-"Model aircraft field, Sepulveda Basin",-14,-118.483336,34.175752,2.4,104.85,2.596
-"Chase & Havenhurst, North Hills",-21,-118.493993,34.224343,2.4,104.7,2.51
-"Northbrooke Ln, Santa Clarita",-54,-118.543538,34.42644,2.4,102.97,1.946
-"Hasley Canyon Rd & I5, Castaic",-49,-118.617426,34.455401,2.4,101.85,1.741
-"28645 The Old Road, Valencia (CHP)",-34,-118.60143,34.43961,2.4,102.16,1.815
-"Crown Valley & Sourdough Rds, Acton",-49,-118.198431,34.498113,2.4,62.67,1.76
-"W Ave N and Sierra Hwy, Palmdale",-42,-118.126721,34.63134,2.4,63.13,1.543
-"412 W Ave J, Lancaster, CA",-51,-118.133737,34.688457,2.4,57.15,1.291
-"W Ave E and Sierra Hwy, Lancaster",-47,-118.144666,34.762346,2.4,100.88,1.289
-"RR @ 2700 Diamond St, Rosamond",-41,-118.162143,34.860095,2.4,99.72,1.119
-"CA-58 & Arroyo Ave, Mojave",-48,-118.180237,35.067907,2.4,66.58,0.921
-"W of 2128 CA-59, Mojave",-51,-118.169321,35.047067,2.4,64.66,0.951
-Claymine Rd & CA-58 @ Edwards AFB,-66,-117.839718,35.005135,2.4,58.15,0.975
-W Rosamond Rd & 90th St W Rosamond,-58,-118.290928,34.863507,2.4,99.55,1.098
-W Rosamond Rd & 60th St W Rosamond,-57,-118.23787,34.8635,2.4,99.67,1.079
-60th St W north of W Ave D Lancaster,-55,-118.237655,34.787574,2.4,100.57,1.225
-"Antoine's @ 46645 60th St W, Lancaster",-65,-118.23732,34.730947,2.4,101.35,1.301
-"W Ave I & 40th St W, Lancaster",-57,-118.202787,34.703986,2.4,61.87,1.409
-"Opp Yale Ct at W Ave K-8, Lancaster",-62,-118.179917,34.66739,2.4,59.99,1.418
-"Comm site, Edison & Sky Vista, Palmdale",-37,-118.144751,34.530286,2.4,72.5,0.98
+Buena Park Downtown Shopping Center,-20,-117.991695,33.845688,2.4,70.49,2.632
+"Angel Stadium parking lot, Anaheim",-36,-117.881526,33.802069,2.4,102.81,2.272
+"Orange County Mining, North Tustin",-20,-117.794421,33.785909,2.4,102.15,1.994
+"Red Hill & El Camino Real shops, Tustin",-27,-117.813412,33.734842,2.4,101.5,1.99
+"Swaim Wy & Helber Wy, Tustin",-21,-117.833758,33.703282,2.4,101.14,1.94
+"Quail Loop Trail Fire Stn, Fossil Rd, Irvine",-17,-117.782927,33.654753,2.4,100.17,1.761
+"Sam's Club, Brookhurst St, Fountain Valley",-28,-117.955766,33.715362,2.4,101.74,2.058
+"Westminster Mall, Westminster",-30,-118.013079,33.748552,2.4,69.86,2.193
+"Cottonwood Church, Cypress",-18,-118.053386,33.805095,2.4,67.26,2.456
+"Walmart, Lakewood",-18,-118.157582,33.830092,2.4,103.87,2.537
+"Terraces at S. Bay, Rancho Palos  Verdes",-21,-118.311084,33.75644,2.4,101.45,2.006
+"Baldwin Hill radio tower, Culver City",-30,-118.382833,34.016196,2.4,105.21,2.83
+"6217 Hetzler Rd, Baldwin Hills, Culver City",-19,-118.384754,34.018949,2.4,105.01,2.942
+"Mulholland Dr nr Nicada Dr, Los Angeles ",-19,-118.449352,34.131799,2.4,105.57,2.43
+"Nr Mirca Open Space, Mulholland Dr, L.A. ",-17,-118.419695,34.127976,2.4,106.01,2.632

@@ -375,13 +375,27 @@ if __name__ == "__main__":
 
     rx_file = Path(__file__).parent.parent / 'receive_locations.csv'
     study_file = Path(__file__).parent.parent / 'study_locations.csv'
-    if not study_file.exists():
-        df_rx = pd.read_csv(rx_file)
+    df_rx = pd.read_csv(rx_file)
+    _study_existed = study_file.exists()
+    _needs_rebuild = not _study_existed
+    if not _needs_rebuild:
+        _df_ex = pd.read_csv(study_file)
+        _result_cols = {'field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'}
+        _input_cols = [c for c in df_rx.columns if c not in _result_cols]
+        _ex_input_cols = [c for c in _input_cols if c in _df_ex.columns]
+        _needs_rebuild = (
+            len(_df_ex) != len(df_rx)
+            or not df_rx[_input_cols].reset_index(drop=True).equals(
+                _df_ex[_ex_input_cols].reset_index(drop=True)
+            )
+        )
+    if _needs_rebuild:
         for col in ('field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'):
             if col not in df_rx.columns:
                 df_rx[col] = ''
         df_rx.to_csv(study_file, index=False)
-        print(f'Created {study_file.name} from {rx_file.name}')
+        verb = 'Updated' if _study_existed else 'Created'
+        print(f'{verb} {study_file.name} from {rx_file.name}')
     df_study = pd.read_csv(study_file)
     verbose = len(df_study) == 1
 
