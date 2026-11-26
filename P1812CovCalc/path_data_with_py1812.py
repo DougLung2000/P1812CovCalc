@@ -67,11 +67,11 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     tiles = []
     for tile_lat in range(math.ceil(min(lats)), math.ceil(max(lats)) + 1):
         for tile_lon in range(math.ceil(-max(lons)), math.ceil(-min(lons)) + 1):
-            pattern = str(tif_dir / f'USGS_1_n{tile_lat}w{tile_lon}_*.tif')
+            pattern = str(tif_dir / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif')
             matches = glob.glob(pattern)
             if not matches:
                 raise FileNotFoundError(
-                    f'No USGS DEM tile found for n{tile_lat}w{tile_lon} in {tif_dir}'
+                    f'No USGS DEM tile found for n{tile_lat}w{tile_lon:03d} in {tif_dir}'
                 )
             tiles.extend(sorted(matches))
     return tiles
