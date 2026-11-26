@@ -260,7 +260,7 @@ if __name__ == "__main__":
     print(df_path_elevations.head(10))
 
     # Save output
-    df_path_elevations.to_csv('path_elevation_profile(USGS).csv', index=False)
+    # df_path_elevations.to_csv('path_elevation_profile(USGS).csv', index=False)
 
     # -------------   Land use data  ----------------
 
@@ -368,5 +368,5 @@ if __name__ == "__main__":
         print(f'    First obstruction:  {az_el["first_obstruction_distance_km"]:.2f} km')
         print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
         print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
-        print(f'    Required max angle: {az_el["max_elevation_angle_deg"]:.4f}°')
+
 
