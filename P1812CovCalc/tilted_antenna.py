@@ -10,10 +10,11 @@ _cfg = configparser.ConfigParser()
 _cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
 
 
-def load_pattern_csv(file_path):
+def load_pattern_csv(file_path, verbose=True):
     """Loads a two-column CSV file and returns sorted angles and corresponding field values."""
     angles, fields = [], []
-    print(file_path)
+    if verbose:
+        print(file_path)
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"The file {file_path} does not exist.")
 
@@ -76,6 +77,7 @@ def get_tilted_field_cubic(
     antenna_tilt_heading, tilt_down_angle,
     azimuth_file=None,
     elevation_file=None,
+    verbose=True,
 ):
     """Calculates relative field strength using smooth Cubic Spline interpolation."""
     if azimuth_file is None:
@@ -84,8 +86,8 @@ def get_tilted_field_cubic(
         elevation_file = _cfg['paths']['elevation_pattern']
 
     # 1. Load pattern files
-    az_angles, az_fields = load_pattern_csv(azimuth_file)
-    el_angles, el_fields = load_pattern_csv(elevation_file)
+    az_angles, az_fields = load_pattern_csv(azimuth_file, verbose=verbose)
+    el_angles, el_fields = load_pattern_csv(elevation_file, verbose=verbose)
 
     # 2. Compute local compass angles.
     # global_elevation uses positive=depression; global_to_local_compass_angles
@@ -95,7 +97,8 @@ def get_tilted_field_cubic(
     )
     # Convert local_el back to the CSV convention: positive = depression.
     lookup_el = -local_el
-    print("lookup_el = ", lookup_el)
+    if verbose:
+        print("lookup_el = ", lookup_el)
 
     # 3. Handle data boundary constraints safely
     if lookup_el < np.min(el_angles) or lookup_el > np.max(el_angles):
@@ -122,7 +125,8 @@ def get_tilted_field_cubic(
     # Clamp outputs to avoid any mathematical overshoot drops below zero near nulls
     E_az = max(0.0, E_az)
     E_el = max(0.0, E_el)
-    print(E_az, E_el)
+    if verbose:
+        print(E_az, E_el)
 
     return {'azimuth': E_az, 'elevation': E_el, 'combined': E_az * E_el}
 

@@ -76,7 +76,7 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     return tiles
 
 
-def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters):
+def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters, verbose=True):
     """Extracts elevation from one or more GeoTIFFs at regular intervals along a path.
 
     tif_paths: a single file path or list of paths (multiple tiles are merged).
@@ -98,8 +98,9 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
     if len(distances) == 0 or distances[-1] < total_distance:
         distances = np.append(distances, total_distance)
 
-    print(f"Calculated Path Distance: {total_distance / 1000:.2f} km")
-    print(f"Sampling {len(distances)} positions...")
+    if verbose:
+        print(f"Calculated Path Distance: {total_distance / 1000:.2f} km")
+        print(f"Sampling {len(distances)} positions...")
 
     path_coords = geod.npts(lon1, lat1, lon2, lat2, npts=len(distances) - 2)
     all_lons = [lon1] + [p[0] for p in path_coords] + [lon2]
@@ -127,8 +128,9 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
 
     test_x, test_y = geo_to_tif.transform(lon1, lat1)
     test_row, test_col = rowcol(tif_transform, test_x, test_y)
-    print(f"DEM Image Dimensions: Height={tif_height}, Width={tif_width}")
-    print(f"Mapped Start Pixel -> Row: {test_row}, Col: {test_col}")
+    if verbose:
+        print(f"DEM Image Dimensions: Height={tif_height}, Width={tif_width}")
+        print(f"Mapped Start Pixel -> Row: {test_row}, Col: {test_col}")
     if not (0 <= test_row < tif_height and 0 <= test_col < tif_width):
         print("WARNING: Start coordinates map outside the DEM boundaries.\n")
 
@@ -178,7 +180,7 @@ def get_land_use(LU_file,path_df):
         ]    
     return(path_df)
 
-def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat):
+def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
     """Return a cached NLCD crop covering the path, creating it if needed.
 
     Looks in a 'cache' subdirectory next to lu_source. The cache filename
@@ -207,7 +209,8 @@ def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat):
     cache_file = cache_dir / cache_name
 
     if cache_file.exists():
-        print(f'Using cached NLCD: {cache_file.name}')
+        if verbose:
+            print(f'Using cached NLCD: {cache_file.name}')
         return cache_file
 
     xmin = min(lons) - 0.01
@@ -215,7 +218,8 @@ def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat):
     xmax = max(lons) + 0.01
     ymax = max(lats) + 0.01
 
-    print(f'Creating NLCD cache: {cache_file.name}')
+    if verbose:
+        print(f'Creating NLCD cache: {cache_file.name}')
     dst_crs = 'EPSG:4326'
     with rasterio.open(lu_source) as src:
         default_transform, _, _ = calculate_default_transform(
@@ -281,7 +285,7 @@ if __name__ == "__main__":
 
         tif_files = find_tif_tiles(tif_dir, start_point, end_point)
         df_path_elevations = extract_elevation_along_path(
-            tif_files, start_point, end_point, interval,
+            tif_files, start_point, end_point, interval, verbose=verbose,
         )
 
         if verbose:
@@ -312,7 +316,7 @@ if __name__ == "__main__":
             coordinates = (Longitude_points[i], Latitude_points[i])
             coords.append(coordinates)
 
-        nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point)
+        nlcd_file = get_or_create_nlcd_cache(LU_file, start_point, end_point, verbose=verbose)
         df_path = get_land_use(nlcd_file, df_path_elevations)
 
         df_path = clutter_to_height(Clutter_height_lookup, df_path)
@@ -356,7 +360,7 @@ if __name__ == "__main__":
             pattern_target = 'receive site'
 
         rel_field = get_tilted_field_cubic(
-            pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
+            pattern_az, pattern_el, ant_tilt_heading, ant_tilt, verbose=verbose,
         )
 
         combined = rel_field['combined']
