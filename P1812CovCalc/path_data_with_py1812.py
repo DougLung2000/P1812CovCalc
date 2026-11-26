@@ -352,17 +352,22 @@ if __name__ == "__main__":
         pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
     )
 
+    combined = rel_field['combined']
+    pattern_loss_db = 20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
+    Ep_with_pattern = Ep + pattern_loss_db
+
     print('Path from:', start_point, 'to', end_point)
-    print(f'  Predicted path loss:       {Lb:.2f} dB')
-    print(f'  Predicted field strength:  {Ep:.2f} dBuV/m')
-    print(f'  Azimuth to receive site:   {az_el["end_azimuth_deg"]:.2f}°')
-    print(f'  Elevation to receive site: {az_el["end_elevation_angle_deg"]:.4f}°')
-    print(f'  Pattern evaluated toward:  {pattern_target}')
+    print(f'  Predicted path loss:          {Lb:.2f} dB')
+    print(f'  Predicted field strength:     {Ep:.2f} dBuV/m')
+    print(f'  Azimuth to receive site:      {az_el["end_azimuth_deg"]:.2f}°')
+    print(f'  Elevation to receive site:    {az_el["end_elevation_angle_deg"]:.4f}°')
+    print(f'  Pattern evaluated toward:     {pattern_target}')
     print(f'    Azimuth:  {pattern_az:.2f}°')
     print(f'    Elevation:{pattern_el:.4f}°')
-    print(f'  Azimuth pattern field:     {rel_field["azimuth"]:.6f}')
-    print(f'  Elevation pattern field:   {rel_field["elevation"]:.6f}')
-    print(f'  Relative field strength:   {rel_field["combined"]:.6f}')
+    print(f'  Azimuth pattern field:        {rel_field["azimuth"]:.6f}')
+    print(f'  Elevation pattern field:      {rel_field["elevation"]:.6f}')
+    print(f'  Relative field strength:      {rel_field["combined"]:.6f}')
+    print(f'  Field strength with pattern:  {Ep_with_pattern:.2f} dBuV/m')
     if not az_el['is_end_point_controlling']:
         print('  Path obstructed:')
         print(f'    First obstruction:  {az_el["first_obstruction_distance_km"]:.2f} km')
