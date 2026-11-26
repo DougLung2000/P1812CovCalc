@@ -29,12 +29,12 @@ def load_pattern_csv(file_path):
     return angles[sort_indices], fields[sort_indices]
 
 
-def global_to_local_compass_angles(global_heading, global_el, antenna_heading, tilt_down):
+def global_to_local_compass_angles(global_heading, global_el, antenna_tilt_heading, tilt_down):
     """Transforms global compass coordinates into the local frame of a tilted antenna."""
     # Convert all inputs to radians
     hdg_g = np.radians(global_heading)
     el_g = np.radians(global_el)
-    ant_hdg = np.radians(antenna_heading)
+    ant_hdg = np.radians(antenna_tilt_heading)
     t_dn = np.radians(tilt_down)
 
     # 1. Convert Compass Target Direction into a 3D Cartesian Unit Vector
@@ -73,7 +73,7 @@ def global_to_local_compass_angles(global_heading, global_el, antenna_heading, t
 
 def get_tilted_field_cubic(
     global_heading, global_elevation,
-    antenna_heading, tilt_down_angle,
+    antenna_tilt_heading, tilt_down_angle,
     azimuth_file=None,
     elevation_file=None,
 ):
@@ -91,7 +91,7 @@ def get_tilted_field_cubic(
     # global_elevation uses positive=depression; global_to_local_compass_angles
     # expects positive=above-horizontal, so negate on input and output.
     local_hdg, local_el = global_to_local_compass_angles(
-        global_heading, -global_elevation, antenna_heading, tilt_down_angle
+        global_heading, -global_elevation, antenna_tilt_heading, tilt_down_angle
     )
     # Convert local_el back to the CSV convention: positive = depression.
     lookup_el = -local_el
@@ -131,13 +131,13 @@ if __name__ == "__main__":
 
     # Querying a precise fractional target coordinate
     g_hdg, g_el = 222.06, 3.622
-    ant_hdg, ant_tilt = 220.0, 1.0
+    ant_tilt_heading, ant_tilt = 220.0, 1.0
 
-    result = get_tilted_field_cubic(g_hdg, g_el, ant_hdg, ant_tilt)
+    result = get_tilted_field_cubic(g_hdg, g_el, ant_tilt_heading, ant_tilt)
 
     print("=== Advanced Cubic Spline Interpolation Output ===")
     print(f"Target Coordinate Query : Heading {g_hdg}°, Elevation {g_el}°")
-    print(f"Antenna Mount Profile   : Facing {ant_hdg}°, Tilted Down {ant_tilt}°")
+    print(f"Antenna Mount Profile   : Tilt heading {ant_tilt_heading}°, Tilted Down {ant_tilt}°")
     print("--------------------------------------------------")
     print(f"Azimuth pattern field   : {result['azimuth']:.6f}")
     print(f"Elevation pattern field : {result['elevation']:.6f}")

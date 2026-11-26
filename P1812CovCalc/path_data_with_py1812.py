@@ -45,7 +45,7 @@ pol = 1  # 1 - Horizontal, 2 - Vertical
 pL = 50  # Location percentage for which basic transmission loss not exceeded
 sigmaL = 5.5  # Location variability - 5.5 dB used for planning broadcasting DTT
 Ptx = float(_cfg['transmitter']['erp_kw'])
-ant_heading = float(_cfg['transmitter']['antenna_heading_deg'])
+ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
 ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
 
 # Coordinates from start_point & end_point added in execution section
@@ -349,7 +349,7 @@ if __name__ == "__main__":
         pattern_target = 'receive site'
 
     rel_field = get_tilted_field_cubic(
-        pattern_az, pattern_el, ant_heading, ant_tilt,
+        pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
     )
 
     print('Path from:', start_point, 'to', end_point)
