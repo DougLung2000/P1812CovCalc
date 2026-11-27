@@ -240,12 +240,10 @@ def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
             print(f'Using cached NLCD: {cache_file.name}')
         return cache_file
 
-    # Crop to the full integer-degree tile extent so the cache file covers
-    # every path that maps to this tile name, not just the current path.
-    xmin = -max(tile_lons) - 0.01
-    ymin = min(tile_lats) - 1 - 0.01
-    xmax = -min(tile_lons) + 0.01
-    ymax = max(tile_lats) + 0.01
+    xmin = min(lons) - 0.01
+    ymin = min(lats) - 0.01
+    xmax = max(lons) + 0.01
+    ymax = max(lats) + 0.01
 
     if verbose:
         print(f'Creating NLCD cache: {cache_file.name}')
@@ -364,12 +362,11 @@ def _compute_location(args):
             20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
         )
         Ep_with_pattern = Ep + pattern_loss_db
-        recv_elev = round(float(df_pe['Elevation'].iloc[-1]), 1)
 
-        return idx, round(Ep_with_pattern, 2), round(pattern_el, 3), recv_elev, None
+        return idx, round(Ep_with_pattern, 2), round(pattern_el, 3), None
 
     except (FileNotFoundError, ValueError) as exc:
-        return idx, None, None, None, str(exc)
+        return idx, None, None, str(exc)
 
 
 if __name__ == "__main__":
@@ -392,11 +389,7 @@ if __name__ == "__main__":
     _needs_rebuild = not _study_existed
     if not _needs_rebuild:
         _df_ex = pd.read_csv(study_file)
-        _result_cols = {
-            'field_strength_with_pattern_dBuV_m',
-            'pattern_elevation_deg',
-            'receive_elevation_m',
-        }
+        _result_cols = {'field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'}
         _input_cols = [c for c in df_rx.columns if c not in _result_cols]
         _ex_input_cols = [c for c in _input_cols if c in _df_ex.columns]
         _needs_rebuild = (
@@ -417,11 +410,7 @@ if __name__ == "__main__":
                 _n += 1
             study_file.rename(_archive)
             print(f'Renamed {study_file.name} to {_archive.name}')
-        for col in (
-            'field_strength_with_pattern_dBuV_m',
-            'pattern_elevation_deg',
-            'receive_elevation_m',
-        ):
+        for col in ('field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'):
             if col not in df_rx.columns:
                 df_rx[col] = ''
         df_rx.to_csv(study_file, index=False)
@@ -553,9 +542,6 @@ if __name__ == "__main__":
 
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
                 df_study.at[idx, 'pattern_elevation_deg'] = round(pattern_el, 3)
-                df_study.at[idx, 'receive_elevation_m'] = round(
-                    float(df_path_elevations['Elevation'].iloc[-1]), 1
-                )
 
             except (FileNotFoundError, ValueError) as exc:
                 _missing_tiles.append(str(exc))
@@ -585,7 +571,7 @@ if __name__ == "__main__":
             initializer=_worker_init,
             initargs=(_az_data, _el_data),
         ) as executor:
-            for idx, fs, el, recv_elev, missing in executor.map(
+            for idx, fs, el, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
             ):
                 if missing is not None:
@@ -594,7 +580,6 @@ if __name__ == "__main__":
                     continue
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
-                df_study.at[idx, 'receive_elevation_m'] = recv_elev
                 print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
 
     if _missing_tiles:
