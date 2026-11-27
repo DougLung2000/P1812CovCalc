@@ -210,26 +210,26 @@ def get_land_use(LU_file, path_df, nlcd_data_cache=None):
 def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
     """Return a cached NLCD crop covering the path, creating it if needed.
 
-    Looks in a 'cache' subdirectory next to lu_source. The cache filename
-    follows the USGS tile convention: n{N}w{W}_LC.tif for a single-tile
-    path, or n{Nmax}w{Wmax}_to_n{Nmin}w{Wmin}_LC.tif for multi-tile paths.
-    If no matching file is found the full NLCD source is cropped to the
-    path bounding box (with 0.01-degree padding) using the same WarpedVRT
-    method as Crop_NLCD.py.
+    The cache filename encodes the path bounding box rounded to 0.01 degrees
+    so each unique path area gets its own file and no two paths share a crop
+    that doesn't cover both of them.
     """
     lons = [start_lonlat[0], end_lonlat[0]]
     lats = [start_lonlat[1], end_lonlat[1]]
 
-    tile_lats = list(range(math.ceil(min(lats)), math.ceil(max(lats)) + 1))
-    tile_lons = list(range(math.ceil(-max(lons)), math.ceil(-min(lons)) + 1))
+    xmin = round(min(lons) - 0.01, 2)
+    ymin = round(min(lats) - 0.01, 2)
+    xmax = round(max(lons) + 0.01, 2)
+    ymax = round(max(lats) + 0.01, 2)
 
-    if len(tile_lats) == 1 and len(tile_lons) == 1:
-        cache_name = f'n{tile_lats[0]}w{tile_lons[0]}_LC.tif'
-    else:
-        cache_name = (
-            f'n{max(tile_lats)}w{max(tile_lons)}'
-            f'_to_n{min(tile_lats)}w{min(tile_lons)}_LC.tif'
-        )
+    # Encode bbox in filename; replace '-' with 'n' and '.' with 'p'
+    def _fmt(v):
+        sign = 'n' if v < 0 else 'p'
+        return sign + f'{abs(v):.2f}'.replace('.', 'd')
+
+    cache_name = (
+        f'LC_{_fmt(xmin)}_{_fmt(xmax)}_{_fmt(ymin)}_{_fmt(ymax)}.tif'
+    )
 
     cache_dir = Path(lu_source).parent / 'cache'
     cache_dir.mkdir(exist_ok=True)
@@ -239,11 +239,6 @@ def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
         if verbose:
             print(f'Using cached NLCD: {cache_file.name}')
         return cache_file
-
-    xmin = min(lons) - 0.01
-    ymin = min(lats) - 0.01
-    xmax = max(lons) + 0.01
-    ymax = max(lats) + 0.01
 
     if verbose:
         print(f'Creating NLCD cache: {cache_file.name}')
@@ -287,15 +282,18 @@ _worker_tif_cache: dict = {}
 _worker_nlcd_cache: dict = {}
 _worker_az_data = None
 _worker_el_data = None
+_worker_nlcd_file = None
 
 
-def _worker_init(az_data, el_data):
+def _worker_init(az_data, el_data, nlcd_file):
     """Called once per worker process to initialise per-process caches."""
-    global _worker_az_data, _worker_el_data, _worker_tif_cache, _worker_nlcd_cache
+    global _worker_az_data, _worker_el_data
+    global _worker_tif_cache, _worker_nlcd_cache, _worker_nlcd_file
     _worker_az_data = az_data
     _worker_el_data = el_data
     _worker_tif_cache = {}
     _worker_nlcd_cache = {}
+    _worker_nlcd_file = nlcd_file
 
 
 def _compute_location(args):
@@ -320,11 +318,8 @@ def _compute_location(args):
             tif_files, start_point, end_pt, interval,
             verbose=False, tif_cache=_worker_tif_cache,
         )
-        nlcd_file = get_or_create_nlcd_cache(
-            LU_file, start_point, end_pt, verbose=False
-        )
         df_path = get_land_use(
-            nlcd_file, df_pe, nlcd_data_cache=_worker_nlcd_cache
+            _worker_nlcd_file, df_pe, nlcd_data_cache=_worker_nlcd_cache
         )
         df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
@@ -362,11 +357,19 @@ def _compute_location(args):
             20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
         )
         Ep_with_pattern = Ep + pattern_loss_db
+        recv_elev = round(float(df_pe['Elevation'].iloc[-1]), 1)
+        recv_lu = df_path['Land_Use'].iloc[-1]
+        recv_clutter = df_path['Clutter_Height'].iloc[-1]
 
-        return idx, round(Ep_with_pattern, 2), round(pattern_el, 3), None
+        return (
+            idx,
+            round(Ep_with_pattern, 2), round(pattern_el, 3),
+            recv_elev, recv_lu, recv_clutter,
+            None,
+        )
 
     except (FileNotFoundError, ValueError) as exc:
-        return idx, None, None, str(exc)
+        return idx, None, None, None, None, None, str(exc)
 
 
 if __name__ == "__main__":
@@ -389,7 +392,13 @@ if __name__ == "__main__":
     _needs_rebuild = not _study_existed
     if not _needs_rebuild:
         _df_ex = pd.read_csv(study_file)
-        _result_cols = {'field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'}
+        _result_cols = {
+            'field_strength_with_pattern_dBuV_m',
+            'pattern_elevation_deg',
+            'receive_elevation_m',
+            'receive_land_use',
+            'receive_clutter_height_m',
+        }
         _input_cols = [c for c in df_rx.columns if c not in _result_cols]
         _ex_input_cols = [c for c in _input_cols if c in _df_ex.columns]
         _needs_rebuild = (
@@ -410,7 +419,13 @@ if __name__ == "__main__":
                 _n += 1
             study_file.rename(_archive)
             print(f'Renamed {study_file.name} to {_archive.name}')
-        for col in ('field_strength_with_pattern_dBuV_m', 'pattern_elevation_deg'):
+        for col in (
+            'field_strength_with_pattern_dBuV_m',
+            'pattern_elevation_deg',
+            'receive_elevation_m',
+            'receive_land_use',
+            'receive_clutter_height_m',
+        ):
             if col not in df_rx.columns:
                 df_rx[col] = ''
         df_rx.to_csv(study_file, index=False)
@@ -423,6 +438,16 @@ if __name__ == "__main__":
     _el_data = load_pattern_csv(_cfg['paths']['elevation_pattern'], verbose=verbose)
 
     _missing_tiles: list = []
+
+    # Build one NLCD cache covering the entire study before any per-path work.
+    _all_lons = df_study['longitude'].tolist() + [start_point[0]]
+    _all_lats = df_study['latitude'].tolist() + [start_point[1]]
+    _study_nlcd_file = get_or_create_nlcd_cache(
+        LU_file,
+        (min(_all_lons), min(_all_lats)),
+        (max(_all_lons), max(_all_lats)),
+        verbose=True,
+    )
 
     if verbose:
         # Single-location: sequential with full verbose output
@@ -466,11 +491,9 @@ if __name__ == "__main__":
                     coordinates = (Longitude_points[i], Latitude_points[i])
                     coords.append(coordinates)
 
-                nlcd_file = get_or_create_nlcd_cache(
-                    LU_file, start_point, end_point, verbose=True
-                )
                 df_path = get_land_use(
-                    nlcd_file, df_path_elevations, nlcd_data_cache=_nlcd_data_cache
+                    _study_nlcd_file, df_path_elevations,
+                    nlcd_data_cache=_nlcd_data_cache,
                 )
                 df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
@@ -542,6 +565,11 @@ if __name__ == "__main__":
 
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
                 df_study.at[idx, 'pattern_elevation_deg'] = round(pattern_el, 3)
+                df_study.at[idx, 'receive_elevation_m'] = round(
+                    float(df_path_elevations['Elevation'].iloc[-1]), 1
+                )
+                df_study.at[idx, 'receive_land_use'] = df_path['Land_Use'].iloc[-1]
+                df_study.at[idx, 'receive_clutter_height_m'] = df_path['Clutter_Height'].iloc[-1]
 
             except (FileNotFoundError, ValueError) as exc:
                 _missing_tiles.append(str(exc))
@@ -549,15 +577,6 @@ if __name__ == "__main__":
 
     else:
         # Multi-location: parallel processing via ProcessPoolExecutor.
-        # Pre-create all NLCD cache files sequentially to avoid worker race conditions.
-        _unique_nlcd = set()
-        for _, _loc in df_study.iterrows():
-            _end_pt = (float(_loc['longitude']), float(_loc['latitude']))
-            _nlcd_f = get_or_create_nlcd_cache(
-                LU_file, start_point, _end_pt, verbose=False
-            )
-            _unique_nlcd.add(str(_nlcd_f))
-
         n_workers = min(len(df_study), os.cpu_count() or 1)
         _task_args = [
             (idx, float(row['longitude']), float(row['latitude']),
@@ -569,9 +588,9 @@ if __name__ == "__main__":
         with ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_worker_init,
-            initargs=(_az_data, _el_data),
+            initargs=(_az_data, _el_data, _study_nlcd_file),
         ) as executor:
-            for idx, fs, el, missing in executor.map(
+            for idx, fs, el, recv_elev, recv_lu, recv_clutter, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
             ):
                 if missing is not None:
@@ -580,6 +599,9 @@ if __name__ == "__main__":
                     continue
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
+                df_study.at[idx, 'receive_elevation_m'] = recv_elev
+                df_study.at[idx, 'receive_land_use'] = recv_lu
+                df_study.at[idx, 'receive_clutter_height_m'] = recv_clutter
                 print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
 
     if _missing_tiles:
