@@ -49,6 +49,7 @@ ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
 ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
 
 p = float(_cfg['transmitter'].get('time_percentage', 50))
+no_clutter = _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
 
 
 def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
@@ -314,10 +315,15 @@ def _compute_location(args):
             tif_files, start_point, end_pt, interval,
             verbose=False, tif_cache=_worker_tif_cache,
         )
-        df_path = get_land_use(
-            _worker_nlcd_file, df_pe, nlcd_data_cache=_worker_nlcd_cache
-        )
-        df_path = clutter_to_height(Clutter_height_lookup, df_path)
+        if no_clutter:
+            df_path = df_pe.copy()
+            df_path['Land_Use'] = None
+            df_path['Clutter_Height'] = 0.0
+        else:
+            df_path = get_land_use(
+                _worker_nlcd_file, df_pe, nlcd_data_cache=_worker_nlcd_cache
+            )
+            df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
         d = df_path['Distance_KM'].to_numpy(dtype='d')
         h = df_path['Elevation'].to_numpy(dtype='d')
@@ -438,14 +444,18 @@ if __name__ == "__main__":
     _missing_tiles: list = []
 
     # Build one NLCD cache covering the entire study before any per-path work.
-    _all_lons = df_study['longitude'].tolist() + [start_point[0]]
-    _all_lats = df_study['latitude'].tolist() + [start_point[1]]
-    _study_nlcd_file = get_or_create_nlcd_cache(
-        LU_file,
-        (min(_all_lons), min(_all_lats)),
-        (max(_all_lons), max(_all_lats)),
-        verbose=True,
-    )
+    if no_clutter:
+        _study_nlcd_file = None
+        print('Clutter disabled — NLCD data will not be loaded.')
+    else:
+        _all_lons = df_study['longitude'].tolist() + [start_point[0]]
+        _all_lats = df_study['latitude'].tolist() + [start_point[1]]
+        _study_nlcd_file = get_or_create_nlcd_cache(
+            LU_file,
+            (min(_all_lons), min(_all_lats)),
+            (max(_all_lons), max(_all_lats)),
+            verbose=True,
+        )
 
     if verbose:
         # Single-location: sequential with full verbose output
@@ -489,11 +499,16 @@ if __name__ == "__main__":
                     coordinates = (Longitude_points[i], Latitude_points[i])
                     coords.append(coordinates)
 
-                df_path = get_land_use(
-                    _study_nlcd_file, df_path_elevations,
-                    nlcd_data_cache=_nlcd_data_cache,
-                )
-                df_path = clutter_to_height(Clutter_height_lookup, df_path)
+                if no_clutter:
+                    df_path = df_path_elevations.copy()
+                    df_path['Land_Use'] = None
+                    df_path['Clutter_Height'] = 0.0
+                else:
+                    df_path = get_land_use(
+                        _study_nlcd_file, df_path_elevations,
+                        nlcd_data_cache=_nlcd_data_cache,
+                    )
+                    df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
                 # Calculate path loss and field strength
                 lam_t = start_point[0]  # Transmitter longitude (deg)
