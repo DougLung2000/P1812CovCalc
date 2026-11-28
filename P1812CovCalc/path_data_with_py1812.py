@@ -36,23 +36,19 @@ with open(study_folder / 'receive_locations.csv', newline='') as _f:
 end_point = (float(_row['longitude']), float(_row['latitude']))
 hrg = float(_row['rcv_ant_hgt'])  # Receive antenna height above ground (m)
 interval = int(_cfg['transmitter'].get('path_interval_m', 100))
-# Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
-climatic_zone = 4
+climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
 
 # Facility
 f = float(_cfg['transmitter']['frequency_ghz'])
 htg = float(_cfg['transmitter']['antenna_height_agl_m'])
-pol = 1  # 1 - Horizontal, 2 - Vertical
-pL = 50  # Location percentage for which basic transmission loss not exceeded
-sigmaL = 5.5  # Location variability - 5.5 dB used for planning broadcasting DTT
+pol = int(_cfg['transmitter'].get('polarisation', 1))
+pL = float(_cfg['transmitter'].get('location_percentage', 50))
+sigmaL = float(_cfg['transmitter'].get('location_variability_db', 5.5))
 Ptx = float(_cfg['transmitter']['erp_kw'])
 ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
 ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
 
-# Coordinates from start_point & end_point added in execution section
-
-# Percentage of time basic transmission loss not exceeded (less or equal to 50)
-p = 50
+p = float(_cfg['transmitter'].get('time_percentage', 50))
 
 
 def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
