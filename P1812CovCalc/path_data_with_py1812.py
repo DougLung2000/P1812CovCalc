@@ -35,7 +35,7 @@ with open(study_folder / 'receive_locations.csv', newline='') as _f:
     _row = next(csv.DictReader(_f))
 end_point = (float(_row['longitude']), float(_row['latitude']))
 hrg = float(_row['rcv_ant_hgt'])  # Receive antenna height above ground (m)
-interval = 100  # Sampling steps in meters
+interval = int(_cfg['transmitter'].get('path_interval_m', 100))
 # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
 climatic_zone = 4
 
@@ -363,13 +363,13 @@ def _compute_location(args):
 
         return (
             idx,
-            round(Ep_with_pattern, 2), round(pattern_el, 3),
+            round(Ep, 2), round(Ep_with_pattern, 2), round(pattern_el, 3),
             recv_elev, recv_lu, recv_clutter,
             None,
         )
 
     except (FileNotFoundError, ValueError) as exc:
-        return idx, None, None, None, None, None, str(exc)
+        return idx, None, None, None, None, None, None, str(exc)
 
 
 if __name__ == "__main__":
@@ -393,6 +393,7 @@ if __name__ == "__main__":
     if not _needs_rebuild:
         _df_ex = pd.read_csv(study_file)
         _result_cols = {
+            'field_strength_dBuV_m',
             'field_strength_with_pattern_dBuV_m',
             'pattern_elevation_deg',
             'receive_elevation_m',
@@ -420,6 +421,7 @@ if __name__ == "__main__":
             study_file.rename(_archive)
             print(f'Renamed {study_file.name} to {_archive.name}')
         for col in (
+            'field_strength_dBuV_m',
             'field_strength_with_pattern_dBuV_m',
             'pattern_elevation_deg',
             'receive_elevation_m',
@@ -563,6 +565,7 @@ if __name__ == "__main__":
                     print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
                     print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
 
+                df_study.at[idx, 'field_strength_dBuV_m'] = round(Ep, 2)
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
                 df_study.at[idx, 'pattern_elevation_deg'] = round(pattern_el, 3)
                 df_study.at[idx, 'receive_elevation_m'] = round(
@@ -590,13 +593,14 @@ if __name__ == "__main__":
             initializer=_worker_init,
             initargs=(_az_data, _el_data, _study_nlcd_file),
         ) as executor:
-            for idx, fs, el, recv_elev, recv_lu, recv_clutter, missing in executor.map(
+            for idx, fs_raw, fs, el, recv_elev, recv_lu, recv_clutter, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
             ):
                 if missing is not None:
                     _missing_tiles.append(missing)
                     print(f'  Skipping location {idx}: {missing}')
                     continue
+                df_study.at[idx, 'field_strength_dBuV_m'] = fs_raw
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
                 df_study.at[idx, 'receive_elevation_m'] = recv_elev
