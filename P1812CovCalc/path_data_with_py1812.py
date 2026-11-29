@@ -3,6 +3,7 @@ import csv
 import glob
 import math
 import os
+import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -605,6 +606,12 @@ if __name__ == "__main__":
         ]
         _chunk_size = max(1, len(_task_args) // (n_workers * 4))
 
+        _total_locs = len(_task_args)
+        _show_progress = _total_locs > 5000
+        _report_every = max(1, _total_locs // 100)
+        _done_count = 0
+        _t_start = time.monotonic()
+
         with ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_worker_init,
@@ -613,15 +620,33 @@ if __name__ == "__main__":
             for idx, fs_raw, fs, el, recv_elev, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
             ):
+                _done_count += 1
                 if missing is not None:
                     _missing_tiles.append(missing)
-                    print(f'  Skipping location {idx}: {missing}')
+                    if not _show_progress:
+                        print(f'  Skipping location {idx}: {missing}')
                     continue
                 df_study.at[idx, 'field_strength_dBuV_m'] = fs_raw
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
                 df_study.at[idx, 'receive_elevation_m'] = recv_elev
-                print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
+                if _show_progress:
+                    if _done_count % _report_every == 0 or _done_count == _total_locs:
+                        _elapsed = time.monotonic() - _t_start
+                        _remaining = _elapsed * (_total_locs - _done_count) / _done_count
+                        _m, _s = divmod(int(_remaining), 60)
+                        _pct = 100.0 * _done_count / _total_locs
+                        print(
+                            f'\r  {_pct:5.1f}%  '
+                            f'({_done_count:,}/{_total_locs:,})  '
+                            f'~{_m}m {_s:02d}s remaining   ',
+                            end='', flush=True,
+                        )
+                else:
+                    print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
+
+        if _show_progress:
+            print()  # move past the progress line
 
     if _missing_tiles:
         _skip_idx = df_study[
