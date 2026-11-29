@@ -3,6 +3,7 @@ import csv
 import glob
 import math
 import os
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -608,7 +609,9 @@ if __name__ == "__main__":
 
         _total_locs = len(_task_args)
         _show_progress = _total_locs > 5000
-        _report_every = max(1, _total_locs // 100)
+        _is_tty = _show_progress and sys.stdout.isatty()
+        # TTY: refresh every ~1%; non-TTY: print every ~10%
+        _report_every = max(1, _total_locs // (100 if _is_tty else 10))
         _done_count = 0
         _t_start = time.monotonic()
 
@@ -636,17 +639,20 @@ if __name__ == "__main__":
                         _remaining = _elapsed * (_total_locs - _done_count) / _done_count
                         _m, _s = divmod(int(_remaining), 60)
                         _pct = 100.0 * _done_count / _total_locs
-                        print(
-                            f'\r  {_pct:5.1f}%  '
+                        _line = (
+                            f'  {_pct:5.1f}%  '
                             f'({_done_count:,}/{_total_locs:,})  '
-                            f'~{_m}m {_s:02d}s remaining   ',
-                            end='', flush=True,
+                            f'~{_m}m {_s:02d}s remaining'
                         )
+                        if _is_tty:
+                            print(f'\r{_line}   ', end='', flush=True)
+                        else:
+                            print(_line, flush=True)
                 else:
                     print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
 
-        if _show_progress:
-            print()  # move past the progress line
+        if _is_tty:
+            print()  # move past the \r progress line
 
     if _missing_tiles:
         _skip_idx = df_study[
