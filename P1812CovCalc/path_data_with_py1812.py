@@ -50,6 +50,8 @@ ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
 
 p = float(_cfg['transmitter'].get('time_percentage', 50))
 no_clutter = _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
+# Clutter is zeroed within this distance of the receive end of every path.
+_CLUTTER_CLEAR_END_KM = 0.150
 
 
 def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
@@ -325,6 +327,12 @@ def _compute_location(args):
             )
             df_path = clutter_to_height(Clutter_height_lookup, df_path)
 
+        _path_end_km = df_path['Distance_KM'].max()
+        df_path.loc[
+            df_path['Distance_KM'] > _path_end_km - _CLUTTER_CLEAR_END_KM,
+            'Clutter_Height',
+        ] = 0.0
+
         d = df_path['Distance_KM'].to_numpy(dtype='d')
         h = df_path['Elevation'].to_numpy(dtype='d')
         R = df_path['Clutter_Height'].to_numpy(dtype='d')
@@ -509,6 +517,12 @@ if __name__ == "__main__":
                         nlcd_data_cache=_nlcd_data_cache,
                     )
                     df_path = clutter_to_height(Clutter_height_lookup, df_path)
+
+                _path_end_km = df_path['Distance_KM'].max()
+                df_path.loc[
+                    df_path['Distance_KM'] > _path_end_km - _CLUTTER_CLEAR_END_KM,
+                    'Clutter_Height',
+                ] = 0.0
 
                 # Calculate path loss and field strength
                 lam_t = start_point[0]  # Transmitter longitude (deg)
