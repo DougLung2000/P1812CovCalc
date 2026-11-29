@@ -368,18 +368,16 @@ def _compute_location(args):
         )
         Ep_with_pattern = Ep + pattern_loss_db
         recv_elev = round(float(df_pe['Elevation'].iloc[-1]), 1)
-        recv_lu = df_path['Land_Use'].iloc[-1]
-        recv_clutter = df_path['Clutter_Height'].iloc[-1]
 
         return (
             idx,
             round(Ep, 2), round(Ep_with_pattern, 2), round(pattern_el, 3),
-            recv_elev, recv_lu, recv_clutter,
+            recv_elev,
             None,
         )
 
     except (FileNotFoundError, ValueError) as exc:
-        return idx, None, None, None, None, None, None, str(exc)
+        return idx, None, None, None, None, str(exc)
 
 
 if __name__ == "__main__":
@@ -407,8 +405,6 @@ if __name__ == "__main__":
             'field_strength_with_pattern_dBuV_m',
             'pattern_elevation_deg',
             'receive_elevation_m',
-            'receive_land_use',
-            'receive_clutter_height_m',
         }
         _input_cols = [c for c in df_rx.columns if c not in _result_cols]
         _ex_input_cols = [c for c in _input_cols if c in _df_ex.columns]
@@ -435,8 +431,6 @@ if __name__ == "__main__":
             'field_strength_with_pattern_dBuV_m',
             'pattern_elevation_deg',
             'receive_elevation_m',
-            'receive_land_use',
-            'receive_clutter_height_m',
         ):
             if col not in df_rx.columns:
                 df_rx[col] = ''
@@ -596,8 +590,6 @@ if __name__ == "__main__":
                 df_study.at[idx, 'receive_elevation_m'] = round(
                     float(df_path_elevations['Elevation'].iloc[-1]), 1
                 )
-                df_study.at[idx, 'receive_land_use'] = df_path['Land_Use'].iloc[-1]
-                df_study.at[idx, 'receive_clutter_height_m'] = df_path['Clutter_Height'].iloc[-1]
 
             except (FileNotFoundError, ValueError) as exc:
                 _missing_tiles.append(str(exc))
@@ -618,7 +610,7 @@ if __name__ == "__main__":
             initializer=_worker_init,
             initargs=(_az_data, _el_data, _study_nlcd_file),
         ) as executor:
-            for idx, fs_raw, fs, el, recv_elev, recv_lu, recv_clutter, missing in executor.map(
+            for idx, fs_raw, fs, el, recv_elev, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
             ):
                 if missing is not None:
@@ -629,8 +621,6 @@ if __name__ == "__main__":
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
                 df_study.at[idx, 'receive_elevation_m'] = recv_elev
-                df_study.at[idx, 'receive_land_use'] = recv_lu
-                df_study.at[idx, 'receive_clutter_height_m'] = recv_clutter
                 print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
 
     if _missing_tiles:
