@@ -843,6 +843,7 @@ if __name__ == "__main__":
 
             _gdf_tx = gpd.GeoDataFrame(
                 {
+                    'label': [study_folder.name],
                     'site_lon_lat': [_cfg['transmitter']['site_lon_lat']],
                     'frequency_ghz': [f],
                     'erp_kw': [Ptx],
