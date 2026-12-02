@@ -30,33 +30,43 @@ _cfg.read(study_folder / 'transmitter.conf')
 tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
-_lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
-start_point = (float(_lon), float(_lat))
 
-# Path — may not exist yet; __main__ will prompt the user to create it if needed
-try:
-    with open(study_folder / 'receive_locations.csv', newline='') as _f:
-        _row = next(csv.DictReader(_f))
-    end_point = (float(_row['longitude']), float(_row['latitude']))
-    hrg = float(_row['rcv_ant_hgt'])
-except FileNotFoundError:
-    end_point = None
-    hrg = None
-interval = int(_cfg['transmitter'].get('path_interval_m', 100))
-climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
+# transmitter.conf is required; set a flag so __main__ can re-prompt if missing
+_transmitter_conf_ok = 'transmitter' in _cfg
+if _transmitter_conf_ok:
+    _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
+    start_point = (float(_lon), float(_lat))
 
-# Facility
-f = float(_cfg['transmitter']['frequency_ghz'])
-htg = float(_cfg['transmitter']['antenna_height_agl_m'])
-pol = int(_cfg['transmitter'].get('polarisation', 1))
-pL = float(_cfg['transmitter'].get('location_percentage', 50))
-sigmaL = float(_cfg['transmitter'].get('location_variability_db', 5.5))
-Ptx = float(_cfg['transmitter']['erp_kw'])
-ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
-ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
+    # Path — may not exist yet; __main__ will prompt the user to create it if needed
+    try:
+        with open(study_folder / 'receive_locations.csv', newline='') as _f:
+            _row = next(csv.DictReader(_f))
+        end_point = (float(_row['longitude']), float(_row['latitude']))
+        hrg = float(_row['rcv_ant_hgt'])
+    except FileNotFoundError:
+        end_point = None
+        hrg = None
+    interval = int(_cfg['transmitter'].get('path_interval_m', 100))
+    climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
 
-p = float(_cfg['transmitter'].get('time_percentage', 50))
-no_clutter = _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
+    # Facility
+    f = float(_cfg['transmitter']['frequency_ghz'])
+    htg = float(_cfg['transmitter']['antenna_height_agl_m'])
+    pol = int(_cfg['transmitter'].get('polarisation', 1))
+    pL = float(_cfg['transmitter'].get('location_percentage', 50))
+    sigmaL = float(_cfg['transmitter'].get('location_variability_db', 5.5))
+    Ptx = float(_cfg['transmitter']['erp_kw'])
+    ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
+    ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
+    p = float(_cfg['transmitter'].get('time_percentage', 50))
+    no_clutter = (
+        _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
+    )
+else:
+    start_point = end_point = hrg = None
+    interval = climatic_zone = f = htg = pol = pL = sigmaL = None
+    Ptx = ant_tilt_heading = ant_tilt = p = None
+    no_clutter = False
 # Clutter is zeroed within this distance of the receive end of every path.
 _CLUTTER_CLEAR_END_KM = 0.150
 
@@ -395,35 +405,50 @@ if __name__ == "__main__":
         import tkinter as tk
         from tkinter import filedialog
 
-        _tk_root = tk.Tk()
-        _tk_root.withdraw()
-        _tk_root.attributes('-topmost', True)
-        _new_folder = filedialog.askdirectory(
-            title='Select study folder',
-            initialdir=str(study_folder),
-        )
-        _tk_root.destroy()
-
-        if not _new_folder:
-            print('No folder selected. Exiting.')
-            sys.exit(0)
-
-        _new_folder_path = Path(_new_folder.rstrip('/') + '/')
-        if _new_folder_path != Path(str(study_folder).rstrip('/') + '/'):
-            _fp_conf_path = Path(__file__).parent.parent / 'file_paths.conf'
-            _fp_lines = _fp_conf_path.read_text().splitlines()
-            _fp_conf_path.write_text(
-                '\n'.join(
-                    (
-                        line.split('=')[0] + '= ' + _new_folder.rstrip('/') + '/'
-                        if line.strip().startswith('study_folder')
-                        else line
-                    )
-                    for line in _fp_lines
-                ) + '\n'
+        _picker_initial = str(study_folder)
+        _picker_title = 'Select study folder'
+        while True:
+            _tk_root = tk.Tk()
+            _tk_root.withdraw()
+            _tk_root.attributes('-topmost', True)
+            _new_folder = filedialog.askdirectory(
+                title=_picker_title,
+                initialdir=_picker_initial,
             )
-            print(f'Study folder set to: {_new_folder}')
-            os.execv(sys.executable, [sys.executable] + sys.argv)
+            _tk_root.destroy()
+
+            if not _new_folder:
+                print('No folder selected. Exiting.')
+                sys.exit(0)
+
+            # Restart if a different folder was chosen so module-level config reloads.
+            _new_folder_path = Path(_new_folder.rstrip('/') + '/')
+            if _new_folder_path != Path(str(study_folder).rstrip('/') + '/'):
+                _fp_conf_path = Path(__file__).parent.parent / 'file_paths.conf'
+                _fp_lines = _fp_conf_path.read_text().splitlines()
+                _fp_conf_path.write_text(
+                    '\n'.join(
+                        (
+                            line.split('=')[0] + '= ' + _new_folder.rstrip('/') + '/'
+                            if line.strip().startswith('study_folder')
+                            else line
+                        )
+                        for line in _fp_lines
+                    ) + '\n'
+                )
+                print(f'Study folder set to: {_new_folder}')
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+
+            # Same folder selected: check transmitter.conf is present
+            if not _transmitter_conf_ok:
+                print(
+                    f'No transmitter.conf found in {study_folder}\n'
+                    'Please select a valid study folder.'
+                )
+                _picker_title = 'No transmitter.conf — select a valid study folder'
+                _picker_initial = str(study_folder.parent)
+                continue
+            break
 
     # Avoid circular import at module level
     try:
@@ -442,54 +467,94 @@ if __name__ == "__main__":
 
     if not rx_file.exists():
         try:
-            from P1812CovCalc.generate_receive_locations import write_receive_locations
+            from P1812CovCalc.generate_receive_locations import (
+                DEFAULT_RADIUS_KM as _DEF_R,
+            )
+            from P1812CovCalc.generate_receive_locations import (
+                DEFAULT_SPACING_M as _DEF_S,
+            )
+            from P1812CovCalc.generate_receive_locations import (
+                write_receive_locations,
+            )
         except ImportError:
-            from generate_receive_locations import write_receive_locations
+            from generate_receive_locations import (
+                DEFAULT_RADIUS_KM as _DEF_R,
+            )
+            from generate_receive_locations import (
+                DEFAULT_SPACING_M as _DEF_S,
+            )
+            from generate_receive_locations import (
+                write_receive_locations,
+            )
 
         print(f'No receive_locations.csv found in {study_folder}')
+
+        # Use a tkinter dialog so this works whether or not stdin is a TTY.
+        import tkinter as tk
+        from tkinter import messagebox, simpledialog
+
+        _dlg_root = tk.Tk()
+        _dlg_root.withdraw()
+        _dlg_root.attributes('-topmost', True)
+
+        if not messagebox.askyesno(
+            'receive_locations.csv not found',
+            f'No receive_locations.csv found in:\n{study_folder}\n\n'
+            'Create one now?',
+            parent=_dlg_root,
+        ):
+            _dlg_root.destroy()
+            print('Exiting without creating receive_locations.csv.')
+            sys.exit(0)
+
         while True:
-            _ans = input(
-                "Generate one? Enter 'yes' to specify parameters, "
-                "'no' to use defaults (1000 m spacing, 161 km radius): "
-            ).strip().lower()
-
-            if _ans == 'yes':
-                while True:
-                    try:
-                        _r_in = input('  Study radius in km [161]: ').strip()
-                        _s_in = input('  Point spacing in meters [1000]: ').strip()
-                        _radius = float(_r_in) if _r_in else 161.0
-                        _spacing = float(_s_in) if _s_in else 1000.0
-                    except ValueError:
-                        print('  Please enter a valid number.')
-                        continue
-                    _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
-                    if _n_est > 100_000:
-                        print(
-                            f'  Warning: estimated {_n_est:,} locations — '
-                            'this may take a long time to compute.'
-                        )
-                        _revise = input(
-                            '  Revise radius or spacing? (yes/no): '
-                        ).strip().lower()
-                        if _revise == 'yes':
-                            continue
-                    break
-                _calc = write_receive_locations(
-                    point_spacing=_spacing, study_radius_km=_radius
+            _r_in = simpledialog.askstring(
+                'Study radius',
+                f'Study radius in km (default {_DEF_R}):',
+                initialvalue=str(_DEF_R),
+                parent=_dlg_root,
+            )
+            if _r_in is None:
+                _dlg_root.destroy()
+                print('Cancelled. Exiting.')
+                sys.exit(0)
+            _s_in = simpledialog.askstring(
+                'Point spacing',
+                f'Point spacing in meters (default {_DEF_S}):',
+                initialvalue=str(_DEF_S),
+                parent=_dlg_root,
+            )
+            if _s_in is None:
+                _dlg_root.destroy()
+                print('Cancelled. Exiting.')
+                sys.exit(0)
+            try:
+                _radius = float(_r_in) if _r_in.strip() else float(_DEF_R)
+                _spacing = float(_s_in) if _s_in.strip() else float(_DEF_S)
+            except ValueError:
+                messagebox.showerror(
+                    'Invalid input', 'Please enter numeric values.',
+                    parent=_dlg_root,
                 )
-                shutil.copy(_calc, rx_file)
-                print(f'Copied to {rx_file.name}')
-                break
+                continue
+            _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
+            if _n_est > 100_000:
+                _revise = messagebox.askyesno(
+                    'Large study',
+                    f'Estimated {_n_est:,} locations — this may take a long time.\n\n'
+                    'Revise radius or spacing?',
+                    parent=_dlg_root,
+                )
+                if _revise:
+                    continue
+            break
 
-            elif _ans == 'no':
-                _calc = write_receive_locations()
-                shutil.copy(_calc, rx_file)
-                print(f'Copied to {rx_file.name}')
-                break
-
-            else:
-                print("Please enter 'yes' or 'no'.")
+        _dlg_root.destroy()
+        _calc = write_receive_locations(
+            point_spacing=_spacing, study_radius_km=_radius
+        )
+        shutil.copy(_calc, rx_file)
+        print(f'Copied to {rx_file.name}')
 
     df_rx = pd.read_csv(rx_file)
     _study_existed = study_file.exists()
