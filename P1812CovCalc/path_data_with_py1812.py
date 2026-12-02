@@ -579,16 +579,17 @@ if __name__ == "__main__":
                 _df_ex[_ex_input_cols].reset_index(drop=True)
             )
         )
+    _archive_n = None  # version number used when archiving study_locations.csv
     if _needs_rebuild:
         if _study_existed:
-            _n = 1
+            _archive_n = 1
             while True:
                 _archive = study_file.with_name(
-                    f'{study_file.stem}_{_n}{study_file.suffix}'
+                    f'{study_file.stem}_{_archive_n}{study_file.suffix}'
                 )
                 if not _archive.exists():
                     break
-                _n += 1
+                _archive_n += 1
             study_file.rename(_archive)
             print(f'Renamed {study_file.name} to {_archive.name}')
         for col in (
@@ -833,6 +834,12 @@ if __name__ == "__main__":
             from shapely.geometry import Point
 
             _gpkg_file = study_file.with_suffix('.gpkg')
+            if _gpkg_file.exists() and _archive_n is not None:
+                _gpkg_archive = _gpkg_file.with_name(
+                    f'{_gpkg_file.stem}_{_archive_n}{_gpkg_file.suffix}'
+                )
+                _gpkg_file.rename(_gpkg_archive)
+                print(f'Renamed {_gpkg_file.name} to {_gpkg_archive.name}')
 
             _gdf_tx = gpd.GeoDataFrame(
                 {
