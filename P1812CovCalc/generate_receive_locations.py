@@ -26,9 +26,9 @@ from pathlib import Path
 import numpy as np
 from pyproj import Proj, Transformer
 
-DEFAULT_SPACING_M = 1000
-DEFAULT_RADIUS_KM = 161
-DEFAULT_RCV_HGT_M = 2.4
+DEFAULT_SPACING_M = 500
+DEFAULT_RADIUS_KM = 85
+DEFAULT_RCV_HGT_M = 3.1
 
 
 def _read_site_lonlat():
