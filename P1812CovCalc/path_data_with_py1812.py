@@ -388,22 +388,28 @@ def _compute_location(args):
 
 
 if __name__ == "__main__":
-    # Optional --select-folder flag: open a directory picker, update
-    # file_paths.conf, then restart so the module-level config reloads.
-    if '--select-folder' in sys.argv:
+    # Folder picker: always shown at startup so the user can confirm or change
+    # the study folder before a potentially long run.  Pass --no-select to skip
+    # (useful for headless / scripted runs).
+    if '--no-select' not in sys.argv:
         import tkinter as tk
         from tkinter import filedialog
 
         _tk_root = tk.Tk()
         _tk_root.withdraw()
-        _tk_root.lift()
+        _tk_root.attributes('-topmost', True)
         _new_folder = filedialog.askdirectory(
             title='Select study folder',
             initialdir=str(study_folder),
         )
         _tk_root.destroy()
 
-        if _new_folder:
+        if not _new_folder:
+            print('No folder selected. Exiting.')
+            sys.exit(0)
+
+        _new_folder_path = Path(_new_folder.rstrip('/') + '/')
+        if _new_folder_path != Path(str(study_folder).rstrip('/') + '/'):
             _fp_conf_path = Path(__file__).parent.parent / 'file_paths.conf'
             _fp_lines = _fp_conf_path.read_text().splitlines()
             _fp_conf_path.write_text(
@@ -417,9 +423,7 @@ if __name__ == "__main__":
                 ) + '\n'
             )
             print(f'Study folder set to: {_new_folder}')
-
-        _new_argv = [a for a in sys.argv if a != '--select-folder']
-        os.execv(sys.executable, [sys.executable] + _new_argv)
+            os.execv(sys.executable, [sys.executable] + sys.argv)
 
     # Avoid circular import at module level
     try:
