@@ -62,11 +62,15 @@ if _transmitter_conf_ok:
     no_clutter = (
         _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
     )
+    output_gpkg = (
+        _cfg['transmitter'].get('output_gpkg', 'no').strip().lower() == 'yes'
+    )
 else:
     start_point = end_point = hrg = None
     interval = climatic_zone = f = htg = pol = pL = sigmaL = None
     Ptx = ant_tilt_heading = ant_tilt = p = None
     no_clutter = False
+    output_gpkg = False
 # Clutter is zeroed within this distance of the receive end of every path.
 _CLUTTER_CLEAR_END_KM = 0.150
 
@@ -822,6 +826,38 @@ if __name__ == "__main__":
 
     df_study.to_csv(study_file, index=False)
     print(f'\nResults written to {study_file.name}')
+
+    if output_gpkg:
+        try:
+            import geopandas as gpd
+            from shapely.geometry import Point
+
+            _gpkg_file = study_file.with_suffix('.gpkg')
+
+            _gdf_study = gpd.GeoDataFrame(
+                df_study,
+                geometry=gpd.points_from_xy(
+                    df_study['longitude'], df_study['latitude']
+                ),
+                crs='EPSG:4326',
+            )
+            _gdf_study.to_file(_gpkg_file, layer='study_locations', driver='GPKG')
+
+            _gdf_tx = gpd.GeoDataFrame(
+                {
+                    'site_lon_lat': [_cfg['transmitter']['site_lon_lat']],
+                    'frequency_ghz': [f],
+                    'erp_kw': [Ptx],
+                    'antenna_height_agl_m': [htg],
+                },
+                geometry=[Point(start_point[0], start_point[1])],
+                crs='EPSG:4326',
+            )
+            _gdf_tx.to_file(_gpkg_file, layer='transmitter', driver='GPKG')
+
+            print(f'GeoPackage written to {_gpkg_file.name}')
+        except ImportError:
+            print('geopandas not installed — skipping GeoPackage output.')
 
     if _missing_tiles:
         _unique_missing = sorted(set(_missing_tiles))
