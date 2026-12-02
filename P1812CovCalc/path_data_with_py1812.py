@@ -388,6 +388,39 @@ def _compute_location(args):
 
 
 if __name__ == "__main__":
+    # Optional --select-folder flag: open a directory picker, update
+    # file_paths.conf, then restart so the module-level config reloads.
+    if '--select-folder' in sys.argv:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        _tk_root = tk.Tk()
+        _tk_root.withdraw()
+        _tk_root.lift()
+        _new_folder = filedialog.askdirectory(
+            title='Select study folder',
+            initialdir=str(study_folder),
+        )
+        _tk_root.destroy()
+
+        if _new_folder:
+            _fp_conf_path = Path(__file__).parent.parent / 'file_paths.conf'
+            _fp_lines = _fp_conf_path.read_text().splitlines()
+            _fp_conf_path.write_text(
+                '\n'.join(
+                    (
+                        line.split('=')[0] + '= ' + _new_folder.rstrip('/') + '/'
+                        if line.strip().startswith('study_folder')
+                        else line
+                    )
+                    for line in _fp_lines
+                ) + '\n'
+            )
+            print(f'Study folder set to: {_new_folder}')
+
+        _new_argv = [a for a in sys.argv if a != '--select-folder']
+        os.execv(sys.executable, [sys.executable] + _new_argv)
+
     # Avoid circular import at module level
     try:
         from P1812CovCalc.az_el_to_rx import analyze_rf_profile
