@@ -834,15 +834,6 @@ if __name__ == "__main__":
 
             _gpkg_file = study_file.with_suffix('.gpkg')
 
-            _gdf_study = gpd.GeoDataFrame(
-                df_study,
-                geometry=gpd.points_from_xy(
-                    df_study['longitude'], df_study['latitude']
-                ),
-                crs='EPSG:4326',
-            )
-            _gdf_study.to_file(_gpkg_file, layer='study_locations', driver='GPKG')
-
             _gdf_tx = gpd.GeoDataFrame(
                 {
                     'site_lon_lat': [_cfg['transmitter']['site_lon_lat']],
@@ -854,6 +845,15 @@ if __name__ == "__main__":
                 crs='EPSG:4326',
             )
             _gdf_tx.to_file(_gpkg_file, layer='transmitter', driver='GPKG')
+
+            _gdf_study = gpd.GeoDataFrame(
+                df_study,
+                geometry=gpd.points_from_xy(
+                    df_study['longitude'], df_study['latitude']
+                ),
+                crs='EPSG:4326',
+            )
+            _gdf_study.to_file(_gpkg_file, layer='study_locations', driver='GPKG')
 
             print(f'GeoPackage written to {_gpkg_file.name}')
         except ImportError:
