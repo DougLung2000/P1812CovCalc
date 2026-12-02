@@ -3,6 +3,7 @@ import csv
 import glob
 import math
 import os
+import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -32,11 +33,15 @@ Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
 start_point = (float(_lon), float(_lat))
 
-# Path
-with open(study_folder / 'receive_locations.csv', newline='') as _f:
-    _row = next(csv.DictReader(_f))
-end_point = (float(_row['longitude']), float(_row['latitude']))
-hrg = float(_row['rcv_ant_hgt'])  # Receive antenna height above ground (m)
+# Path — may not exist yet; __main__ will prompt the user to create it if needed
+try:
+    with open(study_folder / 'receive_locations.csv', newline='') as _f:
+        _row = next(csv.DictReader(_f))
+    end_point = (float(_row['longitude']), float(_row['latitude']))
+    hrg = float(_row['rcv_ant_hgt'])
+except FileNotFoundError:
+    end_point = None
+    hrg = None
 interval = int(_cfg['transmitter'].get('path_interval_m', 100))
 climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
 
@@ -397,6 +402,58 @@ if __name__ == "__main__":
     study_folder.mkdir(parents=True, exist_ok=True)
     rx_file = study_folder / 'receive_locations.csv'
     study_file = study_folder / 'study_locations.csv'
+
+    if not rx_file.exists():
+        try:
+            from P1812CovCalc.generate_receive_locations import write_receive_locations
+        except ImportError:
+            from generate_receive_locations import write_receive_locations
+
+        print(f'No receive_locations.csv found in {study_folder}')
+        while True:
+            _ans = input(
+                "Generate one? Enter 'yes' to specify parameters, "
+                "'no' to use defaults (1000 m spacing, 161 km radius): "
+            ).strip().lower()
+
+            if _ans == 'yes':
+                while True:
+                    try:
+                        _r_in = input('  Study radius in km [161]: ').strip()
+                        _s_in = input('  Point spacing in meters [1000]: ').strip()
+                        _radius = float(_r_in) if _r_in else 161.0
+                        _spacing = float(_s_in) if _s_in else 1000.0
+                    except ValueError:
+                        print('  Please enter a valid number.')
+                        continue
+                    _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
+                    if _n_est > 100_000:
+                        print(
+                            f'  Warning: estimated {_n_est:,} locations — '
+                            'this may take a long time to compute.'
+                        )
+                        _revise = input(
+                            '  Revise radius or spacing? (yes/no): '
+                        ).strip().lower()
+                        if _revise == 'yes':
+                            continue
+                    break
+                _calc = write_receive_locations(
+                    point_spacing=_spacing, study_radius_km=_radius
+                )
+                shutil.copy(_calc, rx_file)
+                print(f'Copied to {rx_file.name}')
+                break
+
+            elif _ans == 'no':
+                _calc = write_receive_locations()
+                shutil.copy(_calc, rx_file)
+                print(f'Copied to {rx_file.name}')
+                break
+
+            else:
+                print("Please enter 'yes' or 'no'.")
+
     df_rx = pd.read_csv(rx_file)
     _study_existed = study_file.exists()
     _needs_rebuild = not _study_existed
