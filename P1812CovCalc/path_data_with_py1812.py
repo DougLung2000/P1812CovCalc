@@ -403,6 +403,8 @@ def _compute_location(args):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)
+
     # Folder picker: always shown at startup so the user can confirm or change
     # the study folder before a potentially long run.  Pass --no-select to skip
     # (useful for headless / scripted runs).
@@ -537,7 +539,6 @@ if __name__ == "__main__":
                     sys.exit(0)
                 if _validate_rx_csv(_picked):
                     rx_file = Path(_picked)
-                    print(f'Using {rx_file.name}')
                     break
                 messagebox.showerror(
                     'Invalid file',
@@ -618,6 +619,8 @@ if __name__ == "__main__":
     # Output file name is derived from the input file name: <stem>_out.csv
     study_file = _output_dir / (rx_file.stem + '_out.csv')
 
+    print(f'Receive locations file: {rx_file.name}', flush=True)
+
     df_rx = pd.read_csv(rx_file)
     _study_existed = study_file.exists()
     _needs_rebuild = not _study_existed
@@ -639,6 +642,7 @@ if __name__ == "__main__":
         )
     _archive_n = None  # version number used when archiving study_locations.csv
     if _needs_rebuild:
+        print('Calculating paths', flush=True)
         if _study_existed:
             _archive_n = 1
             while True:
@@ -696,28 +700,21 @@ if __name__ == "__main__":
                 tif_files = find_tif_tiles(tif_dir, start_point, end_point)
                 df_path_elevations = extract_elevation_along_path(
                     tif_files, start_point, end_point, interval,
-                    verbose=True, tif_cache=_tif_cache,
+                    verbose=False, tif_cache=_tif_cache,
                 )
-
-                print(df_path_elevations.head(10))
 
                 # -------------   Land use data  ----------------
 
                 Longitude_points = df_path_elevations['Longitude_DD'].to_list()
                 Latitude_points = df_path_elevations['Latitude_DD'].to_list()
-
-                print("Longitude Points: ", len(Longitude_points))
-                print("Latitude Points: ", len(Latitude_points))
                 area_dim = (
                     min(Longitude_points), min(Latitude_points),
                     max(Longitude_points), max(Latitude_points),
                 )
-                print("Path boundaries: ", area_dim)
                 bounds = (
                     math.floor(min(Longitude_points)), math.floor(min(Latitude_points)),
                     math.ceil(max(Longitude_points)), math.ceil(max(Latitude_points)),
                 )
-                print("Boundary box setting: ", bounds)
 
                 ### Change to pandas.dataframe
                 coords = []
@@ -790,23 +787,6 @@ if __name__ == "__main__":
                 )
                 Ep_with_pattern = Ep + pattern_loss_db
 
-                print('Path from:', start_point, 'to', end_point)
-                print(f'  Predicted path loss:          {Lb:.2f} dB')
-                print(f'  Predicted field strength:     {Ep:.2f} dBuV/m')
-                print(f'  Azimuth to receive site:      {az_el["end_azimuth_deg"]:.2f}°')
-                print(f'  Elevation to receive site:    {az_el["end_elevation_angle_deg"]:.4f}°')
-                print(f'  Pattern evaluated toward:     {pattern_target}')
-                print(f'    Azimuth:  {pattern_az:.2f}°')
-                print(f'    Elevation:{pattern_el:.4f}°')
-                print(f'  Azimuth pattern field:        {rel_field["azimuth"]:.6f}')
-                print(f'  Elevation pattern field:      {rel_field["elevation"]:.6f}')
-                print(f'  Relative field strength:      {rel_field["combined"]:.6f}')
-                print(f'  Field strength with pattern:  {Ep_with_pattern:.2f} dBuV/m')
-                if not az_el['is_end_point_controlling']:
-                    print('  Path obstructed:')
-                    print(f'    First obstruction:  {az_el["first_obstruction_distance_km"]:.2f} km')
-                    print(f'    Controlling point:  {az_el["controlling_distance_km"]:.4f} km')
-                    print(f'    Controlling azimuth:{az_el["controlling_azimuth_deg"]:.2f}°')
 
                 df_study.at[idx, 'field_strength_dBuV_m'] = round(Ep, 2)
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
@@ -855,23 +835,22 @@ if __name__ == "__main__":
                 df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
                 df_study.at[idx, 'pattern_elevation_deg'] = el
                 df_study.at[idx, 'receive_elevation_m'] = recv_elev
-                if _show_progress:
-                    if _done_count % _report_every == 0 or _done_count == _total_locs:
-                        _elapsed = time.monotonic() - _t_start
-                        _remaining = _elapsed * (_total_locs - _done_count) / _done_count
-                        _m, _s = divmod(int(_remaining), 60)
-                        _pct = 100.0 * _done_count / _total_locs
-                        _line = (
-                            f'  {_pct:5.1f}%  '
-                            f'({_done_count:,}/{_total_locs:,})  '
-                            f'~{_m}m {_s:02d}s remaining'
-                        )
-                        if _is_tty:
-                            print(f'\r{_line}   ', end='', flush=True)
-                        else:
-                            print(_line, flush=True)
-                else:
-                    print(f'  Field strength with pattern:  {fs:.2f} dBuV/m')
+                if _show_progress and (
+                    _done_count % _report_every == 0 or _done_count == _total_locs
+                ):
+                    _elapsed = time.monotonic() - _t_start
+                    _remaining = _elapsed * (_total_locs - _done_count) / _done_count
+                    _m, _s = divmod(int(_remaining), 60)
+                    _pct = 100.0 * _done_count / _total_locs
+                    _line = (
+                        f'  {_pct:5.1f}%  '
+                        f'({_done_count:,}/{_total_locs:,})  '
+                        f'~{_m}m {_s:02d}s remaining'
+                    )
+                    if _is_tty:
+                        print(f'\r{_line}   ', end='', flush=True)
+                    else:
+                        print(_line, flush=True)
 
         if _is_tty:
             print()  # move past the \r progress line
