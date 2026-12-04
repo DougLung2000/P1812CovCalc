@@ -3,7 +3,6 @@ import csv
 import glob
 import math
 import os
-import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -39,7 +38,9 @@ if _transmitter_conf_ok:
 
     # Path — may not exist yet; __main__ will prompt the user to create it if needed
     try:
-        with open(study_folder / 'receive_locations.csv', newline='') as _f:
+        with open(
+            study_folder / 'input' / 'receive_locations.csv', newline=''
+        ) as _f:
             _row = next(csv.DictReader(_f))
         end_point = (float(_row['longitude']), float(_row['latitude']))
         hrg = float(_row['rcv_ant_hgt'])
@@ -466,10 +467,25 @@ if __name__ == "__main__":
         from tilted_antenna import get_tilted_field_cubic, load_pattern_csv
 
     study_folder.mkdir(parents=True, exist_ok=True)
-    rx_file = study_folder / 'receive_locations.csv'
-    study_file = study_folder / 'study_locations.csv'
+    _input_dir = study_folder / 'input'
+    _output_dir = study_folder / 'output'
+    _input_dir.mkdir(exist_ok=True)
+    _output_dir.mkdir(exist_ok=True)
 
-    if not rx_file.exists():
+    _RX_REQUIRED = {'site_name', 'extra_info', 'longitude', 'latitude', 'rcv_ant_hgt'}
+
+    def _validate_rx_csv(path):
+        """Return True if path is a CSV with the required receive-location headers."""
+        try:
+            with open(path, newline='') as _fv:
+                _hdrs = csv.DictReader(_fv).fieldnames or []
+            return _RX_REQUIRED.issubset(set(_hdrs))
+        except OSError:
+            return False
+
+    # Input file dialog — always shown so the user can confirm or change
+    # the receive locations file before each run.
+    if '--no-select' not in sys.argv:
         try:
             from P1812CovCalc.generate_receive_locations import (
                 DEFAULT_RADIUS_KM as _DEF_R,
@@ -491,74 +507,116 @@ if __name__ == "__main__":
                 write_receive_locations,
             )
 
-        print(f'No receive_locations.csv found in {study_folder}')
-
-        # Use a tkinter dialog so this works whether or not stdin is a TTY.
         import tkinter as tk
-        from tkinter import messagebox, simpledialog
+        from tkinter import filedialog, messagebox, simpledialog
 
+        _rx_default = _input_dir / 'receive_locations.csv'
         _dlg_root = tk.Tk()
         _dlg_root.withdraw()
         _dlg_root.attributes('-topmost', True)
 
-        if not messagebox.askyesno(
-            'receive_locations.csv not found',
-            f'No receive_locations.csv found in:\n{study_folder}\n\n'
-            'Create one now?',
+        _load = messagebox.askyesno(
+            'Select receive locations',
+            'Select receive locations file:\n\n'
+            'Yes = load an existing CSV file\n'
+            'No  = generate a new one',
             parent=_dlg_root,
-        ):
-            _dlg_root.destroy()
-            print('Exiting without creating receive_locations.csv.')
-            sys.exit(0)
+        )
 
-        while True:
-            _r_in = simpledialog.askstring(
-                'Study radius',
-                f'Study radius in km (default {_DEF_R}):',
-                initialvalue=str(_DEF_R),
-                parent=_dlg_root,
-            )
-            if _r_in is None:
-                _dlg_root.destroy()
-                print('Cancelled. Exiting.')
-                sys.exit(0)
-            _s_in = simpledialog.askstring(
-                'Point spacing',
-                f'Point spacing in meters (default {_DEF_S}):',
-                initialvalue=str(_DEF_S),
-                parent=_dlg_root,
-            )
-            if _s_in is None:
-                _dlg_root.destroy()
-                print('Cancelled. Exiting.')
-                sys.exit(0)
-            try:
-                _radius = float(_r_in) if _r_in.strip() else float(_DEF_R)
-                _spacing = float(_s_in) if _s_in.strip() else float(_DEF_S)
-            except ValueError:
-                messagebox.showerror(
-                    'Invalid input', 'Please enter numeric values.',
+        if _load:
+            while True:
+                _picked = filedialog.askopenfilename(
+                    title='Select receive locations CSV',
+                    initialdir=str(_input_dir),
+                    filetypes=[('CSV files', '*.csv'), ('All files', '*.*')],
                     parent=_dlg_root,
                 )
-                continue
-            _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
-            if _n_est > 100_000:
-                _revise = messagebox.askyesno(
+                if not _picked:
+                    _dlg_root.destroy()
+                    print('No file selected. Exiting.')
+                    sys.exit(0)
+                if _validate_rx_csv(_picked):
+                    rx_file = Path(_picked)
+                    print(f'Using {rx_file.name}')
+                    break
+                messagebox.showerror(
+                    'Invalid file',
+                    f'The selected file is missing required columns:\n'
+                    f'{", ".join(sorted(_RX_REQUIRED))}\n\nPlease choose another file.',
+                    parent=_dlg_root,
+                )
+        else:
+            _fname_in = simpledialog.askstring(
+                'Output filename',
+                'Filename for the new receive locations CSV\n(saved in the input folder):',
+                initialvalue='receive_locations.csv',
+                parent=_dlg_root,
+            )
+            if not _fname_in:
+                _dlg_root.destroy()
+                print('Cancelled. Exiting.')
+                sys.exit(0)
+            _fname = _fname_in.strip()
+            if not _fname.lower().endswith('.csv'):
+                _fname += '.csv'
+
+            while True:
+                _r_in = simpledialog.askstring(
+                    'Study radius',
+                    f'Study radius in km (default {_DEF_R}):',
+                    initialvalue=str(_DEF_R),
+                    parent=_dlg_root,
+                )
+                if _r_in is None:
+                    _dlg_root.destroy()
+                    print('Cancelled. Exiting.')
+                    sys.exit(0)
+                _s_in = simpledialog.askstring(
+                    'Point spacing',
+                    f'Point spacing in meters (default {_DEF_S}):',
+                    initialvalue=str(_DEF_S),
+                    parent=_dlg_root,
+                )
+                if _s_in is None:
+                    _dlg_root.destroy()
+                    print('Cancelled. Exiting.')
+                    sys.exit(0)
+                try:
+                    _radius = float(_r_in) if _r_in.strip() else float(_DEF_R)
+                    _spacing = float(_s_in) if _s_in.strip() else float(_DEF_S)
+                except ValueError:
+                    messagebox.showerror(
+                        'Invalid input', 'Please enter numeric values.',
+                        parent=_dlg_root,
+                    )
+                    continue
+                _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
+                if _n_est > 100_000 and messagebox.askyesno(
                     'Large study',
                     f'Estimated {_n_est:,} locations — this may take a long time.\n\n'
                     'Revise radius or spacing?',
                     parent=_dlg_root,
-                )
-                if _revise:
+                ):
                     continue
-            break
+                break
+
+            rx_file = _input_dir / _fname
+            write_receive_locations(
+                point_spacing=_spacing,
+                study_radius_km=_radius,
+                output_path=rx_file,
+            )
 
         _dlg_root.destroy()
-        _calc = write_receive_locations(
-            point_spacing=_spacing, study_radius_km=_radius
-        )
-        shutil.copy(_calc, rx_file)
-        print(f'Copied to {rx_file.name}')
+    else:
+        # --no-select: fall back to receive_locations.csv
+        rx_file = _input_dir / 'receive_locations.csv'
+        if not rx_file.exists():
+            print(f'No receive_locations.csv found in {_input_dir}. Exiting.')
+            sys.exit(1)
+
+    # Output file name is derived from the input file name: <stem>_out.csv
+    study_file = _output_dir / (rx_file.stem + '_out.csv')
 
     df_rx = pd.read_csv(rx_file)
     _study_existed = study_file.exists()
