@@ -1,8 +1,10 @@
 import configparser
 import csv
+import datetime
 import glob
 import math
 import os
+import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -228,41 +230,38 @@ def get_land_use(LU_file, path_df, nlcd_data_cache=None):
     ]
     return path_df
 
-def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
-    """Return a cached NLCD crop covering the path, creating it if needed.
+def get_or_create_nlcd_tile_cache(lu_source, dem_path, verbose=True):
+    """Return an NLCD cache tile covering the same 1°x1° cell as a DEM tile.
 
-    The cache filename encodes the path bounding box rounded to 0.01 degrees
-    so each unique path area gets its own file and no two paths share a crop
-    that doesn't cover both of them.
+    Cache files are named nlcd_n{N}w{W}.tif and stored in a 'cache/'
+    subdirectory next to the NLCD source, so they are reused by any study
+    that loads the same DEM tile regardless of study area or bbox.
     """
-    lons = [start_lonlat[0], end_lonlat[0]]
-    lats = [start_lonlat[1], end_lonlat[1]]
-
-    xmin = round(min(lons) - 0.01, 2)
-    ymin = round(min(lats) - 0.01, 2)
-    xmax = round(max(lons) + 0.01, 2)
-    ymax = round(max(lats) + 0.01, 2)
-
-    # Encode bbox in filename; replace '-' with 'n' and '.' with 'p'
-    def _fmt(v):
-        sign = 'n' if v < 0 else 'p'
-        return sign + f'{abs(v):.2f}'.replace('.', 'd')
-
-    cache_name = (
-        f'LC_{_fmt(xmin)}_{_fmt(xmax)}_{_fmt(ymin)}_{_fmt(ymax)}.tif'
-    )
+    dem_stem = Path(dem_path).stem
+    _m = re.search(r'(n\d+w\d+)', dem_stem, re.IGNORECASE)
+    if _m is None:
+        raise ValueError(
+            f'Cannot parse DEM tile key (n{{N}}w{{W}}) from: {dem_stem}'
+        )
+    tile_key = _m.group(1).lower()
 
     cache_dir = Path(lu_source).parent / 'cache'
     cache_dir.mkdir(exist_ok=True)
-    cache_file = cache_dir / cache_name
+    cache_file = cache_dir / f'nlcd_{tile_key}.tif'
 
     if cache_file.exists():
         if verbose:
-            print(f'Using cached NLCD: {cache_file.name}')
+            print(f'Using NLCD tile cache: {cache_file.name}')
         return cache_file
 
+    # Derive 1°x1° extent: n{N}w{W} → lat [N-1, N], lon [-W, -(W-1)]
+    lat_n = int(re.search(r'n(\d+)', tile_key).group(1))
+    lon_w = int(re.search(r'w(\d+)', tile_key).group(1))
+    xmin, xmax = float(-lon_w), float(-(lon_w - 1))
+    ymin, ymax = float(lat_n - 1), float(lat_n)
+
     if verbose:
-        print(f'Creating NLCD cache: {cache_file.name}')
+        print(f'Creating NLCD tile cache: {cache_file.name}')
     dst_crs = 'EPSG:4326'
     with rasterio.open(lu_source) as src:
         default_transform, _, _ = calculate_default_transform(
@@ -288,6 +287,65 @@ def get_or_create_nlcd_cache(lu_source, start_lonlat, end_lonlat, verbose=True):
     return cache_file
 
 
+def get_study_nlcd_from_tile_caches(lu_source, dem_tile_paths, verbose=True):
+    """Return an NLCD raster covering all DEM tiles needed for a study.
+
+    Builds one nlcd_n{N}w{W}.tif per unique DEM cell (reused across studies),
+    then merges them into a combined cache when more than one cell is needed.
+    The merged file is also cached and named after its constituent tile keys.
+    """
+    # Deduplicate by tile key so two files with the same cell but different
+    # date suffixes (e.g. USGS_1_n34w119_20231201 vs _20200101) map to one
+    # cache.
+    seen_keys: dict = {}
+    for dem_path in dem_tile_paths:
+        dem_stem = Path(dem_path).stem
+        _m = re.search(r'(n\d+w\d+)', dem_stem, re.IGNORECASE)
+        if _m:
+            key = _m.group(1).lower()
+            seen_keys.setdefault(key, dem_path)
+
+    tile_cache_files = []
+    for _key, _dem_path in sorted(seen_keys.items()):
+        tc = get_or_create_nlcd_tile_cache(lu_source, _dem_path, verbose=verbose)
+        tile_cache_files.append(tc)
+
+    if len(tile_cache_files) == 1:
+        return tile_cache_files[0]
+
+    # Merge multiple tile caches into a single file for this cell combination.
+    _keys_sorted = sorted(seen_keys.keys())
+    merged_name = 'nlcd_' + '_'.join(_keys_sorted) + '.tif'
+    cache_dir = Path(lu_source).parent / 'cache'
+    merged_file = cache_dir / merged_name
+
+    if merged_file.exists():
+        if verbose:
+            print(f'Using merged NLCD cache: {merged_file.name}')
+        return merged_file
+
+    if verbose:
+        print(
+            f'Merging {len(tile_cache_files)} NLCD tile caches'
+            f' → {merged_name}'
+        )
+    _dss = [rasterio.open(p) for p in tile_cache_files]
+    try:
+        _merged, _tfm = rasterio_merge(_dss)
+        _crs = _dss[0].crs
+        with rasterio.open(
+            merged_file, 'w', driver='GTiff', COMPRESS='LZW',
+            height=_merged.shape[1], width=_merged.shape[2],
+            count=1, dtype=_merged.dtype, crs=_crs, transform=_tfm,
+        ) as _dst:
+            _dst.write(_merged[0], 1)
+    finally:
+        for _ds in _dss:
+            _ds.close()
+
+    return merged_file
+
+
 def clutter_to_height(conversion_file,path_df):
     c2h = {}
     with open(conversion_file, mode="r") as f:
@@ -306,13 +364,17 @@ _worker_el_data = None
 _worker_nlcd_file = None
 
 
-def _worker_init(az_data, el_data, nlcd_file):
-    """Called once per worker process to initialise per-process caches."""
+def _worker_init(az_data, el_data, nlcd_file, tif_cache):
+    """Called once per worker process to initialise per-process caches.
+
+    tif_cache: pre-loaded DEM raster dict from the main process; workers
+    start with tiles already in memory so no per-worker disk reads occur.
+    """
     global _worker_az_data, _worker_el_data
     global _worker_tif_cache, _worker_nlcd_cache, _worker_nlcd_file
     _worker_az_data = az_data
     _worker_el_data = el_data
-    _worker_tif_cache = {}
+    _worker_tif_cache = tif_cache
     _worker_nlcd_cache = {}
     _worker_nlcd_file = nlcd_file
 
@@ -405,56 +467,118 @@ def _compute_location(args):
 if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)
 
-    # Folder picker: always shown at startup so the user can confirm or change
-    # the study folder before a potentially long run.  Pass --no-select to skip
-    # (useful for headless / scripted runs).
+    # All GUI dialogs (folder picker + receive locations) share one Tk() root
+    # to avoid issues with multiple Tk instances on Linux.
     if '--no-select' not in sys.argv:
         import tkinter as tk
-        from tkinter import filedialog
+        from tkinter import filedialog, messagebox, simpledialog
 
+        _tk_root = tk.Tk()
+        _tk_root.withdraw()
+        _tk_root.attributes('-topmost', True)
+
+        # Folder picker: always shown so the user can confirm or change the
+        # study folder before a potentially long run.
+        # If the user navigates into a subfolder (e.g. input/), walk up to
+        # find the nearest ancestor that contains transmitter.conf.
         _picker_initial = str(study_folder)
-        _picker_title = 'Select study folder'
         while True:
-            _tk_root = tk.Tk()
-            _tk_root.withdraw()
-            _tk_root.attributes('-topmost', True)
-            _new_folder = filedialog.askdirectory(
-                title=_picker_title,
+            _selected = filedialog.askdirectory(
+                title='Select study folder',
                 initialdir=_picker_initial,
+                parent=_tk_root,
             )
-            _tk_root.destroy()
 
-            if not _new_folder:
+            if not _selected:
+                _tk_root.destroy()
                 print('No folder selected. Exiting.')
                 sys.exit(0)
 
-            # Restart if a different folder was chosen so module-level config reloads.
-            _new_folder_path = Path(_new_folder.rstrip('/') + '/')
-            if _new_folder_path != Path(str(study_folder).rstrip('/') + '/'):
-                _fp_conf_path = Path(__file__).parent.parent / 'file_paths.conf'
+            # Walk up from selected path to find transmitter.conf (max 3 levels).
+            _candidate = Path(_selected)
+            _found = None
+            for _ in range(3):
+                if (_candidate / 'transmitter.conf').exists():
+                    _found = _candidate
+                    break
+                _candidate = _candidate.parent
+            if _found is None:
+                _tk_root.lift()
+                _tk_root.focus_force()
+                messagebox.showerror(
+                    'No transmitter.conf',
+                    'Directory does not have a transmitter.conf file.\n\n'
+                    'Open a study directory containing a transmitter.conf'
+                    ' file.',
+                    parent=_tk_root,
+                )
+                _picker_initial = str(Path(_selected).parent)
+                continue
+
+            if _found != Path(str(study_folder).rstrip('/')):
+                # Save new folder to file_paths.conf
+                _fp_conf_path = (
+                    Path(__file__).parent.parent / 'file_paths.conf'
+                )
                 _fp_lines = _fp_conf_path.read_text().splitlines()
                 _fp_conf_path.write_text(
                     '\n'.join(
                         (
-                            line.split('=')[0] + '= ' + _new_folder.rstrip('/') + '/'
+                            line.split('=')[0] + '= '
+                            + str(_found).rstrip('/') + '/'
                             if line.strip().startswith('study_folder')
                             else line
                         )
                         for line in _fp_lines
                     ) + '\n'
                 )
-                print(f'Study folder set to: {_new_folder}')
-                os.execv(sys.executable, [sys.executable] + sys.argv)
-
-            # Same folder selected: check transmitter.conf is present
-            if not _transmitter_conf_ok:
-                print(
-                    f'No transmitter.conf found in {study_folder}\n'
-                    'Please select a valid study folder.'
-                )
-                _picker_title = 'No transmitter.conf — select a valid study folder'
-                _picker_initial = str(study_folder.parent)
-                continue
+                # Reload transmitter config in-place — no restart needed
+                study_folder = _found
+                _cfg.read(study_folder / 'transmitter.conf')
+                _transmitter_conf_ok = 'transmitter' in _cfg
+                if _transmitter_conf_ok:
+                    _sl = _cfg['transmitter']['site_lon_lat'].split(',')
+                    start_point = (float(_sl[0]), float(_sl[1]))
+                    interval = int(
+                        _cfg['transmitter'].get('path_interval_m', 100)
+                    )
+                    climatic_zone = int(
+                        _cfg['transmitter'].get('climatic_zone', 4)
+                    )
+                    f = float(_cfg['transmitter']['frequency_ghz'])
+                    htg = float(
+                        _cfg['transmitter']['antenna_height_agl_m']
+                    )
+                    pol = int(_cfg['transmitter'].get('polarisation', 1))
+                    pL = float(
+                        _cfg['transmitter'].get('location_percentage', 50)
+                    )
+                    sigmaL = float(
+                        _cfg['transmitter'].get(
+                            'location_variability_db', 5.5
+                        )
+                    )
+                    Ptx = float(_cfg['transmitter']['erp_kw'])
+                    ant_tilt_heading = float(
+                        _cfg['transmitter']['antenna_tilt_heading_deg']
+                    )
+                    ant_tilt = float(
+                        _cfg['transmitter']['antenna_tilt_down_deg']
+                    )
+                    p = float(
+                        _cfg['transmitter'].get('time_percentage', 50)
+                    )
+                    no_clutter = (
+                        _cfg['transmitter']
+                        .get('run_without_clutter', 'no')
+                        .strip().lower() == 'yes'
+                    )
+                    output_gpkg = (
+                        _cfg['transmitter']
+                        .get('output_gpkg', 'no')
+                        .strip().lower() == 'yes'
+                    )
+                print(f'Study folder: {study_folder.name}')
             break
 
     # Avoid circular import at module level
@@ -509,21 +633,151 @@ if __name__ == "__main__":
                 write_receive_locations,
             )
 
-        import tkinter as tk
-        from tkinter import filedialog, messagebox, simpledialog
+        # _tk_root was created by the folder picker block above and is reused here.
 
-        _rx_default = _input_dir / 'receive_locations.csv'
-        _dlg_root = tk.Tk()
-        _dlg_root.withdraw()
-        _dlg_root.attributes('-topmost', True)
+        def _show_settings():
+            """Edit run_without_clutter and path_interval_m in transmitter.conf."""
+            _conf_path = study_folder / 'transmitter.conf'
+            _orig_clutter = (
+                _cfg['transmitter'].get('run_without_clutter', 'no').strip()
+            )
+            _orig_interval = (
+                _cfg['transmitter'].get('path_interval_m', '100').strip()
+            )
 
-        _load = messagebox.askyesno(
-            'Select receive locations',
-            'Select receive locations file:\n\n'
-            'Yes = load an existing CSV file\n'
-            'No  = generate a new one',
-            parent=_dlg_root,
-        )
+            _sdlg = tk.Toplevel(_tk_root)
+            _sdlg.title('Settings')
+            _sdlg.attributes('-topmost', True)
+            _sdlg.resizable(False, False)
+
+            _clutter_var = tk.BooleanVar(value=_orig_clutter.lower() == 'yes')
+            _interval_var = tk.StringVar(value=_orig_interval)
+            _pad = {'padx': 12, 'pady': 5}
+
+            tk.Checkbutton(
+                _sdlg, text='Run without clutter', variable=_clutter_var,
+            ).grid(row=0, column=0, columnspan=2, sticky='w', **_pad)
+
+            tk.Label(
+                _sdlg, text='Path profile sampling interval (m):',
+            ).grid(row=1, column=0, sticky='e', **_pad)
+            tk.Entry(
+                _sdlg, textvariable=_interval_var, width=8,
+            ).grid(row=1, column=1, sticky='w', **_pad)
+
+            def _save():
+                global no_clutter, interval
+                _new_iv = _interval_var.get().strip()
+                try:
+                    _int_val = int(_new_iv)
+                    if _int_val <= 0:
+                        raise ValueError
+                except ValueError:
+                    messagebox.showerror(
+                        'Invalid value',
+                        'Sampling interval must be a positive integer.',
+                        parent=_sdlg,
+                    )
+                    return
+                _new_clutter = 'yes' if _clutter_var.get() else 'no'
+                _lines = _conf_path.read_text().splitlines()
+                _out_lines = []
+                _clutter_found = _interval_found = False
+                for _ln in _lines:
+                    _s = _ln.strip()
+                    if _s.startswith('run_without_clutter') and '=' in _s:
+                        _out_lines.append(
+                            f'run_without_clutter = {_new_clutter}'
+                        )
+                        _clutter_found = True
+                    elif _s.startswith('path_interval_m') and '=' in _s:
+                        _out_lines.append(f'path_interval_m = {_new_iv}')
+                        _interval_found = True
+                    else:
+                        _out_lines.append(_ln)
+                if not _clutter_found:
+                    _out_lines.append(
+                        f'run_without_clutter = {_new_clutter}'
+                    )
+                if not _interval_found:
+                    _out_lines.append(f'path_interval_m = {_new_iv}')
+                _conf_path.write_text('\n'.join(_out_lines) + '\n')
+                _cfg.read(_conf_path)
+                no_clutter = _new_clutter == 'yes'
+                interval = _int_val
+                _sdlg.destroy()
+
+            def _cancel():
+                _sdlg.destroy()
+
+            _sbf = tk.Frame(_sdlg)
+            _sbf.grid(row=2, column=0, columnspan=2, pady=(4, 12))
+            tk.Button(_sbf, text='Save', width=8, command=_save).pack(
+                side=tk.LEFT, padx=6,
+            )
+            tk.Button(_sbf, text='Cancel', width=8, command=_cancel).pack(
+                side=tk.LEFT, padx=6,
+            )
+
+            _sdlg.transient(_tk_root)
+            _sdlg.grab_set()
+            _sdlg.after(50, _sdlg.lift)
+            _sdlg.after(50, _sdlg.focus_force)
+            _tk_root.wait_window(_sdlg)
+
+        # Three-button dialog — reuse _tk_root directly (deiconify) so the
+        # window manager treats it as a primary window and shows it reliably.
+        _rx_choice = [None]
+        _done_var = tk.BooleanVar(_tk_root, value=False)
+
+        for _w in _tk_root.winfo_children():
+            _w.destroy()
+        _tk_root.title('Receive locations')
+        _tk_root.attributes('-topmost', True)
+        _tk_root.resizable(False, False)
+        _tk_root.deiconify()
+        _tk_root.lift()
+        _tk_root.focus_force()
+
+        tk.Label(
+            _tk_root,
+            text='Select receive locations file:',
+        ).grid(row=0, column=0, columnspan=3, padx=16, pady=(14, 10))
+
+        def _do_load():
+            _rx_choice[0] = 'load'
+            _done_var.set(True)
+
+        def _do_generate():
+            _rx_choice[0] = 'generate'
+            _done_var.set(True)
+
+        def _on_close():
+            _done_var.set(True)
+
+        _mbf = tk.Frame(_tk_root)
+        _mbf.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 14))
+        tk.Button(
+            _mbf, text='Load existing CSV', width=16, command=_do_load,
+        ).pack(side=tk.LEFT, padx=4)
+        tk.Button(
+            _mbf, text='Generate new', width=14, command=_do_generate,
+        ).pack(side=tk.LEFT, padx=4)
+        tk.Button(
+            _mbf, text='Settings', width=10, command=_show_settings,
+        ).pack(side=tk.LEFT, padx=4)
+
+        _tk_root.protocol('WM_DELETE_WINDOW', _on_close)
+        _tk_root.wait_variable(_done_var)
+        _tk_root.withdraw()
+
+        if _rx_choice[0] is None:
+            _tk_root.destroy()
+            print('Cancelled. Exiting.')
+            sys.exit(0)
+
+        _load = (_rx_choice[0] == 'load')
+        _rx_gen_spacing = None  # set below only when a new file is generated
 
         if _load:
             while True:
@@ -531,10 +785,10 @@ if __name__ == "__main__":
                     title='Select receive locations CSV',
                     initialdir=str(_input_dir),
                     filetypes=[('CSV files', '*.csv'), ('All files', '*.*')],
-                    parent=_dlg_root,
+                    parent=_tk_root,
                 )
                 if not _picked:
-                    _dlg_root.destroy()
+                    _tk_root.destroy()
                     print('No file selected. Exiting.')
                     sys.exit(0)
                 if _validate_rx_csv(_picked):
@@ -544,17 +798,17 @@ if __name__ == "__main__":
                     'Invalid file',
                     f'The selected file is missing required columns:\n'
                     f'{", ".join(sorted(_RX_REQUIRED))}\n\nPlease choose another file.',
-                    parent=_dlg_root,
+                    parent=_tk_root,
                 )
         else:
             _fname_in = simpledialog.askstring(
                 'Output filename',
                 'Filename for the new receive locations CSV\n(saved in the input folder):',
                 initialvalue='receive_locations.csv',
-                parent=_dlg_root,
+                parent=_tk_root,
             )
             if not _fname_in:
-                _dlg_root.destroy()
+                _tk_root.destroy()
                 print('Cancelled. Exiting.')
                 sys.exit(0)
             _fname = _fname_in.strip()
@@ -566,20 +820,20 @@ if __name__ == "__main__":
                     'Study radius',
                     f'Study radius in km (default {_DEF_R}):',
                     initialvalue=str(_DEF_R),
-                    parent=_dlg_root,
+                    parent=_tk_root,
                 )
                 if _r_in is None:
-                    _dlg_root.destroy()
+                    _tk_root.destroy()
                     print('Cancelled. Exiting.')
                     sys.exit(0)
                 _s_in = simpledialog.askstring(
                     'Point spacing',
                     f'Point spacing in meters (default {_DEF_S}):',
                     initialvalue=str(_DEF_S),
-                    parent=_dlg_root,
+                    parent=_tk_root,
                 )
                 if _s_in is None:
-                    _dlg_root.destroy()
+                    _tk_root.destroy()
                     print('Cancelled. Exiting.')
                     sys.exit(0)
                 try:
@@ -588,7 +842,7 @@ if __name__ == "__main__":
                 except ValueError:
                     messagebox.showerror(
                         'Invalid input', 'Please enter numeric values.',
-                        parent=_dlg_root,
+                        parent=_tk_root,
                     )
                     continue
                 _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
@@ -596,7 +850,7 @@ if __name__ == "__main__":
                     'Large study',
                     f'Estimated {_n_est:,} locations — this may take a long time.\n\n'
                     'Revise radius or spacing?',
-                    parent=_dlg_root,
+                    parent=_tk_root,
                 ):
                     continue
                 break
@@ -607,11 +861,13 @@ if __name__ == "__main__":
                 study_radius_km=_radius,
                 output_path=rx_file,
             )
+            _rx_gen_spacing = _spacing
 
-        _dlg_root.destroy()
+        _tk_root.destroy()
     else:
         # --no-select: fall back to receive_locations.csv
         rx_file = _input_dir / 'receive_locations.csv'
+        _rx_gen_spacing = None
         if not rx_file.exists():
             print(f'No receive_locations.csv found in {_input_dir}. Exiting.')
             sys.exit(1)
@@ -673,23 +929,59 @@ if __name__ == "__main__":
 
     _missing_tiles: list = []
 
-    # Build one NLCD cache covering the entire study before any per-path work.
+    # Scan every location once to collect the unique DEM tile sets needed.
+    # This drives both the NLCD tile-cache build and the DEM pre-load.
+    _scan_tile_combos: set = set()
+    _scan_dem_paths: set = set()
+    for _loc_row in df_study.itertuples(index=False):
+        _end_pt = (float(_loc_row.longitude), float(_loc_row.latitude))
+        try:
+            _tiles = find_tif_tiles(tif_dir, start_point, _end_pt)
+            _scan_tile_combos.add(tuple(sorted(str(p) for p in _tiles)))
+            _scan_dem_paths.update(_tiles)
+        except FileNotFoundError:
+            pass  # reported per-location later
+
+    # Build NLCD tile-keyed caches (persistent, reused across studies).
     if no_clutter:
         _study_nlcd_file = None
         print('Clutter disabled — NLCD data will not be loaded.')
     else:
-        _all_lons = df_study['longitude'].tolist() + [start_point[0]]
-        _all_lats = df_study['latitude'].tolist() + [start_point[1]]
-        _study_nlcd_file = get_or_create_nlcd_cache(
-            LU_file,
-            (min(_all_lons), min(_all_lats)),
-            (max(_all_lons), max(_all_lats)),
-            verbose=True,
+        _study_nlcd_file = get_study_nlcd_from_tile_caches(
+            LU_file, list(_scan_dem_paths), verbose=True,
         )
+
+    # Pre-load all DEM raster data in the main process so workers receive
+    # tile arrays via pickle rather than re-reading from disk independently.
+    _preloaded_tif_cache: dict = {}
+    if _scan_tile_combos:
+        print(
+            f'Pre-loading {len(_scan_tile_combos)} DEM tile set(s) ...',
+            flush=True,
+        )
+        for _combo in _scan_tile_combos:
+            _combo_paths = list(_combo)
+            if len(_combo_paths) == 1:
+                with rasterio.open(_combo_paths[0]) as _src:
+                    _preloaded_tif_cache[_combo] = (
+                        _src.read(1), _src.crs, _src.transform,
+                        _src.height, _src.width,
+                    )
+            else:
+                _dss = [rasterio.open(p) for p in _combo_paths]
+                try:
+                    _mrg, _tfm = rasterio_merge(_dss)
+                    _preloaded_tif_cache[_combo] = (
+                        _mrg[0], _dss[0].crs, _tfm,
+                        _mrg[0].shape[0], _mrg[0].shape[1],
+                    )
+                finally:
+                    for _ds in _dss:
+                        _ds.close()
 
     if verbose:
         # Single-location: sequential with full verbose output
-        _tif_cache: dict = {}
+        _tif_cache: dict = _preloaded_tif_cache
         _nlcd_data_cache: dict = {}
 
         for idx, _loc in df_study.iterrows():
@@ -820,7 +1112,7 @@ if __name__ == "__main__":
         with ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_worker_init,
-            initargs=(_az_data, _el_data, _study_nlcd_file),
+            initargs=(_az_data, _el_data, _study_nlcd_file, _preloaded_tif_cache),
         ) as executor:
             for idx, fs_raw, fs, el, recv_elev, missing in executor.map(
                 _compute_location, _task_args, chunksize=_chunk_size
@@ -903,6 +1195,62 @@ if __name__ == "__main__":
             print(f'GeoPackage written to {_gpkg_file.name}')
         except ImportError:
             print('geopandas not installed — skipping GeoPackage output.')
+
+    # Write a settings summary text file alongside the output files,
+    # archiving any existing one with the same version number as the csv/gpkg.
+    _txt_file = study_file.with_suffix('.txt')
+    if _txt_file.exists() and _archive_n is not None:
+        _txt_archive = _txt_file.with_name(
+            f'{_txt_file.stem}_{_archive_n}{_txt_file.suffix}'
+        )
+        _txt_file.rename(_txt_archive)
+        print(f'Renamed {_txt_file.name} to {_txt_archive.name}')
+    _gpkg_name = study_file.with_suffix('.gpkg').name if output_gpkg else 'n/a'
+    _az_pat = _cfg['paths'].get('azimuth_pattern', 'n/a')
+    _el_pat = _cfg['paths'].get('elevation_pattern', 'n/a')
+    _run_dt = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    _txt_lines = [
+        'P1812CovCalc Study Settings',
+        f'Run date/time : {_run_dt}',
+        '',
+        '[File Paths]',
+        f'study_folder          = {study_folder}',
+        f'tif_dir               = {tif_dir}',
+        f'lu_file               = {LU_file}',
+        f'clutter_height_lookup = {Clutter_height_lookup}',
+        f'azimuth_pattern       = {_az_pat}',
+        f'elevation_pattern     = {_el_pat}',
+        '',
+        '[Study Files]',
+        f'input_file  = {rx_file.name}',
+        f'output_csv  = {study_file.name}',
+        f'output_gpkg = {_gpkg_name}',
+        *(
+            [f'point_spacing_m = {_rx_gen_spacing:g}']
+            if _rx_gen_spacing is not None
+            else []
+        ),
+        '',
+        '[Transmitter]',
+        f'site_lon_lat              = {_cfg["transmitter"]["site_lon_lat"]}',
+        f'frequency_ghz             = {f}',
+        f'erp_kw                    = {Ptx}',
+        f'antenna_height_agl_m      = {htg}',
+        f'antenna_tilt_heading_deg  = {ant_tilt_heading}',
+        f'antenna_tilt_down_deg     = {ant_tilt}',
+        f'polarisation              = {pol}',
+        '',
+        '[Run Parameters]',
+        f'path_interval_m        = {interval}',
+        f'climatic_zone          = {climatic_zone}',
+        f'time_percentage        = {p}',
+        f'location_percentage    = {pL}',
+        f'location_variability_db= {sigmaL}',
+        f'run_without_clutter    = {"yes" if no_clutter else "no"}',
+        f'output_gpkg            = {"yes" if output_gpkg else "no"}',
+    ]
+    _txt_file.write_text('\n'.join(_txt_lines) + '\n')
+    print(f'Settings written to {_txt_file.name}')
 
     if _missing_tiles:
         _unique_missing = sorted(set(_missing_tiles))
