@@ -376,19 +376,23 @@ _worker_el_data = None
 _worker_nlcd_file = None
 
 
-def _worker_init(az_data, el_data, nlcd_file, tif_cache):
+def _worker_init(az_data, el_data, nlcd_file, tif_cache, _no_clutter):
     """Called once per worker process to initialise per-process caches.
 
     tif_cache: pre-loaded DEM raster dict from the main process; workers
     start with tiles already in memory so no per-worker disk reads occur.
+    _no_clutter: passed explicitly so workers always use the value that
+    matches the NLCD file (or None) prepared for this run.
     """
     global _worker_az_data, _worker_el_data
     global _worker_tif_cache, _worker_nlcd_cache, _worker_nlcd_file
+    global no_clutter
     _worker_az_data = az_data
     _worker_el_data = el_data
     _worker_tif_cache = tif_cache
     _worker_nlcd_cache = {}
     _worker_nlcd_file = nlcd_file
+    no_clutter = _no_clutter
 
 
 def _compute_location(args):
@@ -820,7 +824,7 @@ if __name__ == "__main__":
                     initializer=_worker_init,
                     initargs=(
                         _az_data, _el_data, _study_nlcd_file,
-                        _preloaded_tif_cache,
+                        _preloaded_tif_cache, no_clutter,
                     ),
                 ) as executor:
                     for (
