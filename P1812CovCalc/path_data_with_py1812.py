@@ -4,8 +4,10 @@ import datetime
 import glob
 import math
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -16,6 +18,7 @@ import rasterio
 import rasterio.shutil as rasterio_shutil
 from Py1812 import P1812
 from pyproj import Geod, Transformer
+from rasterio.crs import CRS  # noqa: F401
 from rasterio.enums import Resampling
 from rasterio.merge import merge as rasterio_merge
 from rasterio.transform import from_bounds, rowcol
@@ -23,59 +26,49 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import calculate_default_transform
 from rasterio.warp import transform as warp_transform
 
-# --- Configuration ---
 _cfg = configparser.ConfigParser()
-_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
+_cfg_path = Path(__file__).parent.parent / 'file_paths.conf'
+_cfg.read(_cfg_path)
+
 study_folder = Path(_cfg['paths']['study_folder'])
-_cfg.read(study_folder / 'transmitter.conf')
 tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 
-# transmitter.conf is required; set a flag so __main__ can re-prompt if missing
+_transmitter_conf_ok = False
+_cfg.read(study_folder / 'transmitter.conf')
 _transmitter_conf_ok = 'transmitter' in _cfg
 if _transmitter_conf_ok:
-    _lon, _lat = _cfg['transmitter']['site_lon_lat'].split(',')
-    start_point = (float(_lon), float(_lat))
-
-    # Path — may not exist yet; __main__ will prompt the user to create it if needed
-    try:
-        with open(
-            study_folder / 'input' / 'receive_locations.csv', newline=''
-        ) as _f:
-            _row = next(csv.DictReader(_f))
-        end_point = (float(_row['longitude']), float(_row['latitude']))
-        hrg = float(_row['rcv_ant_hgt'])
-    except FileNotFoundError:
-        end_point = None
-        hrg = None
+    _sl = _cfg['transmitter']['site_lon_lat'].split(',')
+    start_point = (float(_sl[0]), float(_sl[1]))
     interval = int(_cfg['transmitter'].get('path_interval_m', 100))
     climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
-
-    # Facility
     f = float(_cfg['transmitter']['frequency_ghz'])
     htg = float(_cfg['transmitter']['antenna_height_agl_m'])
     pol = int(_cfg['transmitter'].get('polarisation', 1))
     pL = float(_cfg['transmitter'].get('location_percentage', 50))
-    sigmaL = float(_cfg['transmitter'].get('location_variability_db', 5.5))
+    sigmaL = float(
+        _cfg['transmitter'].get('location_variability_db', 5.5)
+    )
     Ptx = float(_cfg['transmitter']['erp_kw'])
-    ant_tilt_heading = float(_cfg['transmitter']['antenna_tilt_heading_deg'])
+    ant_tilt_heading = float(
+        _cfg['transmitter']['antenna_tilt_heading_deg']
+    )
     ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
     p = float(_cfg['transmitter'].get('time_percentage', 50))
     no_clutter = (
-        _cfg['transmitter'].get('run_without_clutter', 'no').strip().lower() == 'yes'
+        _cfg['transmitter']
+        .get('run_without_clutter', 'no')
+        .strip().lower() == 'yes'
     )
     output_gpkg = (
-        _cfg['transmitter'].get('output_gpkg', 'no').strip().lower() == 'yes'
+        _cfg['transmitter']
+        .get('output_gpkg', 'no')
+        .strip().lower() == 'yes'
     )
-else:
-    start_point = end_point = hrg = None
-    interval = climatic_zone = f = htg = pol = pL = sigmaL = None
-    Ptx = ant_tilt_heading = ant_tilt = p = None
-    no_clutter = False
-    output_gpkg = False
-# Clutter is zeroed within this distance of the receive end of every path.
-_CLUTTER_CLEAR_END_KM = 0.150
+
+# Distance from path end to clear clutter (reduces edge-of-cell noise).
+_CLUTTER_CLEAR_END_KM = 0.1
 
 
 def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
@@ -89,18 +82,26 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     tif_dir = Path(tif_dir)
     tiles = []
     for tile_lat in range(math.ceil(min(lats)), math.ceil(max(lats)) + 1):
-        for tile_lon in range(math.ceil(-max(lons)), math.ceil(-min(lons)) + 1):
-            pattern = str(tif_dir / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif')
+        for tile_lon in range(
+            math.ceil(-max(lons)), math.ceil(-min(lons)) + 1
+        ):
+            pattern = str(
+                tif_dir / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif'
+            )
             matches = glob.glob(pattern)
             if not matches:
                 raise FileNotFoundError(
-                    f'No USGS DEM tile found for n{tile_lat}w{tile_lon:03d} in {tif_dir}'
+                    f'No USGS DEM tile found for n{tile_lat}w{tile_lon:03d}'
+                    f' in {tif_dir}'
                 )
             tiles.extend(sorted(matches))
     return tiles
 
 
-def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_meters, verbose=True, tif_cache=None):
+def extract_elevation_along_path(
+    tif_paths, start_lonlat, end_lonlat, interval_meters,
+    verbose=True, tif_cache=None,
+):
     """Extracts elevation from one or more GeoTIFFs at regular intervals along a path.
 
     tif_paths: a single file path or list of paths (multiple tiles are merged).
@@ -129,7 +130,9 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
         print(f"Sampling {len(distances)} positions...")
 
     _npts = len(distances) - 2
-    path_coords = geod.npts(lon1, lat1, lon2, lat2, npts=_npts) if _npts > 0 else []
+    path_coords = (
+        geod.npts(lon1, lat1, lon2, lat2, npts=_npts) if _npts > 0 else []
+    )
     all_lons = [lon1] + [p[0] for p in path_coords] + [lon2]
     all_lats = [lat1] + [p[1] for p in path_coords] + [lat2]
 
@@ -169,7 +172,9 @@ def extract_elevation_along_path(tif_paths, start_lonlat, end_lonlat, interval_m
     test_x, test_y = geo_to_tif.transform(lon1, lat1)
     test_row, test_col = rowcol(tif_transform, test_x, test_y)
     if verbose:
-        print(f"DEM Image Dimensions: Height={tif_height}, Width={tif_width}")
+        print(
+            f"DEM Image Dimensions: Height={tif_height}, Width={tif_width}"
+        )
         print(f"Mapped Start Pixel -> Row: {test_row}, Col: {test_col}")
     if not (0 <= test_row < tif_height and 0 <= test_col < tif_width):
         print("WARNING: Start coordinates map outside the DEM boundaries.\n")
@@ -235,7 +240,7 @@ def get_or_create_nlcd_tile_cache(lu_source, dem_path, verbose=True):
 
     Cache files are named nlcd_n{N}w{W}.tif and stored in a 'cache/'
     subdirectory next to the NLCD source, so they are reused by any study
-    that loads the same DEM tile regardless of study area or bbox.
+    that loads the same DEM tile regardless of study area or run date.
     """
     dem_stem = Path(dem_path).stem
     _m = re.search(r'(n\d+w\d+)', dem_stem, re.IGNORECASE)
@@ -271,7 +276,9 @@ def get_or_create_nlcd_tile_cache(lu_source, dem_path, verbose=True):
         res_y = -default_transform.e
         dst_width = max(round((xmax - xmin) / res_x), 1)
         dst_height = max(round((ymax - ymin) / res_y), 1)
-        dst_transform = from_bounds(xmin, ymin, xmax, ymax, dst_width, dst_height)
+        dst_transform = from_bounds(
+            xmin, ymin, xmax, ymax, dst_width, dst_height
+        )
         vrt_options = {
             'crs': dst_crs,
             'transform': dst_transform,
@@ -307,7 +314,9 @@ def get_study_nlcd_from_tile_caches(lu_source, dem_tile_paths, verbose=True):
 
     tile_cache_files = []
     for _key, _dem_path in sorted(seen_keys.items()):
-        tc = get_or_create_nlcd_tile_cache(lu_source, _dem_path, verbose=verbose)
+        tc = get_or_create_nlcd_tile_cache(
+            lu_source, _dem_path, verbose=verbose
+        )
         tile_cache_files.append(tc)
 
     if len(tile_cache_files) == 1:
@@ -350,10 +359,13 @@ def clutter_to_height(conversion_file,path_df):
     c2h = {}
     with open(conversion_file, mode="r") as f:
         for item in f:
-            key,value = item.split(":",1)            
+            key,value = item.split(":",1)
             c2h[key.strip()] = value.strip()
     path_df["Clutter_Height"] = path_df["Land_Use"].astype(str).map(c2h)
-    return(path_df)
+    path_df["Clutter_Height"] = pd.to_numeric(
+        path_df["Clutter_Height"], errors='coerce'
+    ).fillna(0)
+    return path_df
 
 
 # Per-worker caches — each process starts empty and builds its own copy.
@@ -467,138 +479,38 @@ def _compute_location(args):
 if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)
 
-    # All GUI dialogs (folder picker + receive locations) share one Tk() root
-    # to avoid issues with multiple Tk instances on Linux.
-    if '--no-select' not in sys.argv:
-        import tkinter as tk
-        from tkinter import filedialog, messagebox, simpledialog
-
-        _tk_root = tk.Tk()
-        _tk_root.withdraw()
-        _tk_root.attributes('-topmost', True)
-
-        # Folder picker: always shown so the user can confirm or change the
-        # study folder before a potentially long run.
-        # If the user navigates into a subfolder (e.g. input/), walk up to
-        # find the nearest ancestor that contains transmitter.conf.
-        _picker_initial = str(study_folder)
-        while True:
-            _selected = filedialog.askdirectory(
-                title='Select study folder',
-                initialdir=_picker_initial,
-                parent=_tk_root,
-            )
-
-            if not _selected:
-                _tk_root.destroy()
-                print('No folder selected. Exiting.')
-                sys.exit(0)
-
-            # Walk up from selected path to find transmitter.conf (max 3 levels).
-            _candidate = Path(_selected)
-            _found = None
-            for _ in range(3):
-                if (_candidate / 'transmitter.conf').exists():
-                    _found = _candidate
-                    break
-                _candidate = _candidate.parent
-            if _found is None:
-                _tk_root.lift()
-                _tk_root.focus_force()
-                messagebox.showerror(
-                    'No transmitter.conf',
-                    'Directory does not have a transmitter.conf file.\n\n'
-                    'Open a study directory containing a transmitter.conf'
-                    ' file.',
-                    parent=_tk_root,
-                )
-                _picker_initial = str(Path(_selected).parent)
-                continue
-
-            if _found != Path(str(study_folder).rstrip('/')):
-                # Save new folder to file_paths.conf
-                _fp_conf_path = (
-                    Path(__file__).parent.parent / 'file_paths.conf'
-                )
-                _fp_lines = _fp_conf_path.read_text().splitlines()
-                _fp_conf_path.write_text(
-                    '\n'.join(
-                        (
-                            line.split('=')[0] + '= '
-                            + str(_found).rstrip('/') + '/'
-                            if line.strip().startswith('study_folder')
-                            else line
-                        )
-                        for line in _fp_lines
-                    ) + '\n'
-                )
-                # Reload transmitter config in-place — no restart needed
-                study_folder = _found
-                _cfg.read(study_folder / 'transmitter.conf')
-                _transmitter_conf_ok = 'transmitter' in _cfg
-                if _transmitter_conf_ok:
-                    _sl = _cfg['transmitter']['site_lon_lat'].split(',')
-                    start_point = (float(_sl[0]), float(_sl[1]))
-                    interval = int(
-                        _cfg['transmitter'].get('path_interval_m', 100)
-                    )
-                    climatic_zone = int(
-                        _cfg['transmitter'].get('climatic_zone', 4)
-                    )
-                    f = float(_cfg['transmitter']['frequency_ghz'])
-                    htg = float(
-                        _cfg['transmitter']['antenna_height_agl_m']
-                    )
-                    pol = int(_cfg['transmitter'].get('polarisation', 1))
-                    pL = float(
-                        _cfg['transmitter'].get('location_percentage', 50)
-                    )
-                    sigmaL = float(
-                        _cfg['transmitter'].get(
-                            'location_variability_db', 5.5
-                        )
-                    )
-                    Ptx = float(_cfg['transmitter']['erp_kw'])
-                    ant_tilt_heading = float(
-                        _cfg['transmitter']['antenna_tilt_heading_deg']
-                    )
-                    ant_tilt = float(
-                        _cfg['transmitter']['antenna_tilt_down_deg']
-                    )
-                    p = float(
-                        _cfg['transmitter'].get('time_percentage', 50)
-                    )
-                    no_clutter = (
-                        _cfg['transmitter']
-                        .get('run_without_clutter', 'no')
-                        .strip().lower() == 'yes'
-                    )
-                    output_gpkg = (
-                        _cfg['transmitter']
-                        .get('output_gpkg', 'no')
-                        .strip().lower() == 'yes'
-                    )
-                print(f'Study folder: {study_folder.name}')
-            break
-
     # Avoid circular import at module level
     try:
         from P1812CovCalc.az_el_to_rx import analyze_rf_profile
+        from P1812CovCalc.generate_receive_locations import (
+            DEFAULT_RADIUS_KM as _DEF_R,
+        )
+        from P1812CovCalc.generate_receive_locations import (
+            DEFAULT_SPACING_M as _DEF_S,
+        )
+        from P1812CovCalc.generate_receive_locations import (
+            write_receive_locations,
+        )
+        from P1812CovCalc.tilted_antenna import (
+            get_tilted_field_cubic,
+            load_pattern_csv,
+        )
     except ImportError:
         from az_el_to_rx import analyze_rf_profile
-
-    try:
-        from P1812CovCalc.tilted_antenna import get_tilted_field_cubic, load_pattern_csv
-    except ImportError:
+        from generate_receive_locations import (
+            DEFAULT_RADIUS_KM as _DEF_R,
+        )
+        from generate_receive_locations import (
+            DEFAULT_SPACING_M as _DEF_S,
+        )
+        from generate_receive_locations import (
+            write_receive_locations,
+        )
         from tilted_antenna import get_tilted_field_cubic, load_pattern_csv
 
-    study_folder.mkdir(parents=True, exist_ok=True)
-    _input_dir = study_folder / 'input'
-    _output_dir = study_folder / 'output'
-    _input_dir.mkdir(exist_ok=True)
-    _output_dir.mkdir(exist_ok=True)
-
-    _RX_REQUIRED = {'site_name', 'extra_info', 'longitude', 'latitude', 'rcv_ant_hgt'}
+    _RX_REQUIRED = {
+        'site_name', 'extra_info', 'longitude', 'latitude', 'rcv_ant_hgt',
+    }
 
     def _validate_rx_csv(path):
         """Return True if path is a CSV with the required receive-location headers."""
@@ -609,34 +521,896 @@ if __name__ == "__main__":
         except OSError:
             return False
 
-    # Input file dialog — always shown so the user can confirm or change
-    # the receive locations file before each run.
-    if '--no-select' not in sys.argv:
+    def _reload_transmitter_conf(folder):
+        """Reload transmitter.conf from folder; update all transmitter globals."""
+        global study_folder, start_point, interval, climatic_zone
+        global f, htg, pol, pL, sigmaL, Ptx
+        global ant_tilt_heading, ant_tilt, p, no_clutter, output_gpkg
+        study_folder = folder
+        _cfg.read(folder / 'transmitter.conf')
+        if 'transmitter' not in _cfg:
+            return False
+        _sl = _cfg['transmitter']['site_lon_lat'].split(',')
+        start_point = (float(_sl[0]), float(_sl[1]))
+        interval = int(_cfg['transmitter'].get('path_interval_m', 100))
+        climatic_zone = int(_cfg['transmitter'].get('climatic_zone', 4))
+        f = float(_cfg['transmitter']['frequency_ghz'])
+        htg = float(_cfg['transmitter']['antenna_height_agl_m'])
+        pol = int(_cfg['transmitter'].get('polarisation', 1))
+        pL = float(_cfg['transmitter'].get('location_percentage', 50))
+        sigmaL = float(
+            _cfg['transmitter'].get('location_variability_db', 5.5)
+        )
+        Ptx = float(_cfg['transmitter']['erp_kw'])
+        ant_tilt_heading = float(
+            _cfg['transmitter']['antenna_tilt_heading_deg']
+        )
+        ant_tilt = float(_cfg['transmitter']['antenna_tilt_down_deg'])
+        p = float(_cfg['transmitter'].get('time_percentage', 50))
+        no_clutter = (
+            _cfg['transmitter']
+            .get('run_without_clutter', 'no').strip().lower() == 'yes'
+        )
+        output_gpkg = (
+            _cfg['transmitter']
+            .get('output_gpkg', 'no').strip().lower() == 'yes'
+        )
+        return True
+
+    def _save_study_folder_to_conf(folder):
+        """Persist folder path to file_paths.conf."""
+        _fp = Path(__file__).parent.parent / 'file_paths.conf'
+        _lines = _fp.read_text().splitlines()
+        _fp.write_text(
+            '\n'.join(
+                (
+                    line.split('=')[0] + '= ' + str(folder).rstrip('/') + '/'
+                    if line.strip().startswith('study_folder')
+                    else line
+                )
+                for line in _lines
+            ) + '\n'
+        )
+
+    def _run_calculation(rx_file_path, rx_gen_spacing, pq):
+        """Run the full study; posts progress messages to pq.
+
+        Message types: ('status', str), ('progress', pct_str, eta_str),
+        ('done', summary_str), ('error', traceback_str).
+        """
+        import traceback as _tb
+
         try:
-            from P1812CovCalc.generate_receive_locations import (
-                DEFAULT_RADIUS_KM as _DEF_R,
+            _output_dir = study_folder / 'output'
+            _output_dir.mkdir(exist_ok=True)
+
+            study_file = _output_dir / (rx_file_path.stem + '_out.csv')
+
+            df_rx = pd.read_csv(rx_file_path)
+            _study_existed = study_file.exists()
+            _needs_rebuild = not _study_existed
+            if not _needs_rebuild:
+                _df_ex = pd.read_csv(study_file)
+                _result_cols = {
+                    'field_strength_dBuV_m',
+                    'field_strength_with_pattern_dBuV_m',
+                    'pattern_elevation_deg',
+                    'receive_elevation_m',
+                }
+                _in_cols = [
+                    c for c in df_rx.columns if c not in _result_cols
+                ]
+                _ex_cols = [c for c in _in_cols if c in _df_ex.columns]
+                _needs_rebuild = (
+                    len(_df_ex) != len(df_rx)
+                    or not df_rx[_in_cols].reset_index(drop=True).equals(
+                        _df_ex[_ex_cols].reset_index(drop=True)
+                    )
+                )
+
+            _archive_n = None
+            pq.put(('status', 'Preparing study...'))
+            if _needs_rebuild:
+                print('Calculating paths', flush=True)
+                if _study_existed:
+                    _archive_n = 1
+                    while True:
+                        _archive = study_file.with_name(
+                            f'{study_file.stem}_{_archive_n}'
+                            f'{study_file.suffix}'
+                        )
+                        if not _archive.exists():
+                            break
+                        _archive_n += 1
+                    study_file.rename(_archive)
+                    print(f'Renamed {study_file.name} to {_archive.name}')
+                for col in (
+                    'field_strength_dBuV_m',
+                    'field_strength_with_pattern_dBuV_m',
+                    'pattern_elevation_deg',
+                    'receive_elevation_m',
+                ):
+                    if col not in df_rx.columns:
+                        df_rx[col] = ''
+                df_rx.to_csv(study_file, index=False)
+                print(
+                    f'Created {study_file.name} from {rx_file_path.name}'
+                )
+
+            df_study = pd.read_csv(study_file)
+            _verbose = len(df_study) == 1
+
+            _az_data = load_pattern_csv(
+                _cfg['paths']['azimuth_pattern'], verbose=_verbose
             )
-            from P1812CovCalc.generate_receive_locations import (
-                DEFAULT_SPACING_M as _DEF_S,
-            )
-            from P1812CovCalc.generate_receive_locations import (
-                write_receive_locations,
-            )
-        except ImportError:
-            from generate_receive_locations import (
-                DEFAULT_RADIUS_KM as _DEF_R,
-            )
-            from generate_receive_locations import (
-                DEFAULT_SPACING_M as _DEF_S,
-            )
-            from generate_receive_locations import (
-                write_receive_locations,
+            _el_data = load_pattern_csv(
+                _cfg['paths']['elevation_pattern'], verbose=_verbose
             )
 
-        # _tk_root was created by the folder picker block above and is reused here.
+            _missing_tiles: list = []
 
-        def _show_settings():
-            """Edit run_without_clutter and path_interval_m in transmitter.conf."""
+            # Scan all locations for unique DEM tile sets
+            _scan_tile_combos: set = set()
+            _scan_dem_paths: set = set()
+            for _loc_row in df_study.itertuples(index=False):
+                _end_pt = (
+                    float(_loc_row.longitude), float(_loc_row.latitude)
+                )
+                try:
+                    _tiles = find_tif_tiles(tif_dir, start_point, _end_pt)
+                    _scan_tile_combos.add(
+                        tuple(sorted(str(_p) for _p in _tiles))
+                    )
+                    _scan_dem_paths.update(_tiles)
+                except FileNotFoundError:
+                    pass
+
+            if no_clutter:
+                _study_nlcd_file = None
+                pq.put((
+                    'status', 'Clutter disabled — NLCD will not be loaded.',
+                ))
+                print('Clutter disabled — NLCD data will not be loaded.')
+            else:
+                pq.put(('status', 'Building NLCD tile cache...'))
+                _study_nlcd_file = get_study_nlcd_from_tile_caches(
+                    LU_file, list(_scan_dem_paths), verbose=True,
+                )
+
+            _n_combos = len(_scan_tile_combos)
+            pq.put((
+                'status', f'Pre-loading {_n_combos} DEM tile set(s)...',
+            ))
+            print(
+                f'Pre-loading {_n_combos} DEM tile set(s) ...', flush=True,
+            )
+            _preloaded_tif_cache: dict = {}
+            for _combo in _scan_tile_combos:
+                _combo_paths = list(_combo)
+                if len(_combo_paths) == 1:
+                    with rasterio.open(_combo_paths[0]) as _src:
+                        _preloaded_tif_cache[_combo] = (
+                            _src.read(1), _src.crs, _src.transform,
+                            _src.height, _src.width,
+                        )
+                else:
+                    _dss = [rasterio.open(_cp) for _cp in _combo_paths]
+                    try:
+                        _mrg, _tfm = rasterio_merge(_dss)
+                        _preloaded_tif_cache[_combo] = (
+                            _mrg[0], _dss[0].crs, _tfm,
+                            _mrg[0].shape[0], _mrg[0].shape[1],
+                        )
+                    finally:
+                        for _ds in _dss:
+                            _ds.close()
+
+            if _verbose:
+                # Single location: sequential
+                _tif_cache: dict = _preloaded_tif_cache
+                _nlcd_data_cache: dict = {}
+                for idx, _loc in df_study.iterrows():
+                    end_point = (
+                        float(_loc['longitude']), float(_loc['latitude'])
+                    )
+                    hrg = float(_loc['rcv_ant_hgt'])
+                    try:
+                        tif_files = find_tif_tiles(
+                            tif_dir, start_point, end_point
+                        )
+                        df_pe = extract_elevation_along_path(
+                            tif_files, start_point, end_point, interval,
+                            verbose=False, tif_cache=_tif_cache,
+                        )
+                        if no_clutter:
+                            df_path = df_pe.copy()
+                            df_path['Land_Use'] = None
+                            df_path['Clutter_Height'] = 0.0
+                        else:
+                            df_path = get_land_use(
+                                _study_nlcd_file, df_pe,
+                                nlcd_data_cache=_nlcd_data_cache,
+                            )
+                            df_path = clutter_to_height(
+                                Clutter_height_lookup, df_path
+                            )
+                        _path_end_km = df_path['Distance_KM'].max()
+                        df_path.loc[
+                            df_path['Distance_KM']
+                            > _path_end_km - _CLUTTER_CLEAR_END_KM,
+                            'Clutter_Height',
+                        ] = 0.0
+                        d = df_path['Distance_KM'].to_numpy(dtype='d')
+                        h = df_path['Elevation'].to_numpy(dtype='d')
+                        R = df_path['Clutter_Height'].to_numpy(dtype='d')
+                        zone = np.full(
+                            len(df_path), climatic_zone, dtype='d'
+                        )
+                        _lb, Ep = P1812.bt_loss(
+                            f, p, d, h, R, zone, htg, hrg, pol,
+                            start_point[1], float(_loc['latitude']),
+                            start_point[0], float(_loc['longitude']),
+                            pL=pL, sigmaL=sigmaL, Ptx=Ptx,
+                        )
+                        _az_coords = list(zip(
+                            df_pe['Latitude_DD'], df_pe['Longitude_DD'],
+                        ))
+                        _az_elevations = df_pe['Elevation'].tolist()
+                        _az_elevations[0] += htg
+                        _az_elevations[-1] += hrg
+                        az_el = analyze_rf_profile(_az_coords, _az_elevations)
+                        if az_el['is_obstructed']:
+                            pattern_az = (
+                                az_el['first_obstruction_azimuth_deg']
+                            )
+                            pattern_el = (
+                                az_el[
+                                    'first_obstruction_elevation_angle_deg'
+                                ]
+                            )
+                        else:
+                            pattern_az = az_el['end_azimuth_deg']
+                            pattern_el = az_el['end_elevation_angle_deg']
+                        rel_field = get_tilted_field_cubic(
+                            pattern_az, pattern_el,
+                            ant_tilt_heading, ant_tilt,
+                            verbose=True,
+                            az_data=_az_data, el_data=_el_data,
+                        )
+                        combined = rel_field['combined']
+                        pattern_loss_db = (
+                            20.0 * math.log10(combined)
+                            if combined > 0.0 else float('-inf')
+                        )
+                        df_study.at[idx, 'field_strength_dBuV_m'] = round(
+                            Ep, 2
+                        )
+                        df_study.at[
+                            idx, 'field_strength_with_pattern_dBuV_m'
+                        ] = round(Ep + pattern_loss_db, 2)
+                        df_study.at[
+                            idx, 'pattern_elevation_deg'
+                        ] = round(pattern_el, 3)
+                        df_study.at[idx, 'receive_elevation_m'] = round(
+                            float(df_pe['Elevation'].iloc[-1]), 1
+                        )
+                    except (FileNotFoundError, ValueError) as exc:
+                        _missing_tiles.append(str(exc))
+                        print(f'  Skipping location {idx}: {exc}')
+            else:
+                # Multi-location: parallel via ProcessPoolExecutor
+                n_workers = min(len(df_study), os.cpu_count() or 1)
+                _task_args = [
+                    (idx, float(row['longitude']), float(row['latitude']),
+                     float(row['rcv_ant_hgt']))
+                    for idx, row in df_study.iterrows()
+                ]
+                _chunk_size = max(1, len(_task_args) // (n_workers * 4))
+                _total_locs = len(_task_args)
+                _done_count = 0
+                _t_start = time.monotonic()
+                _report_every = max(1, _total_locs // 100)
+
+                pq.put((
+                    'status',
+                    f'Running {_total_locs:,} locations on {n_workers} workers...',
+                ))
+                with ProcessPoolExecutor(
+                    max_workers=n_workers,
+                    initializer=_worker_init,
+                    initargs=(
+                        _az_data, _el_data, _study_nlcd_file,
+                        _preloaded_tif_cache,
+                    ),
+                ) as executor:
+                    for (
+                        idx, fs_raw, fs, el, recv_elev, missing
+                    ) in executor.map(
+                        _compute_location, _task_args,
+                        chunksize=_chunk_size,
+                    ):
+                        _done_count += 1
+                        if missing is not None:
+                            _missing_tiles.append(missing)
+                            continue
+                        df_study.at[
+                            idx, 'field_strength_dBuV_m'
+                        ] = fs_raw
+                        df_study.at[
+                            idx, 'field_strength_with_pattern_dBuV_m'
+                        ] = fs
+                        df_study.at[idx, 'pattern_elevation_deg'] = el
+                        df_study.at[idx, 'receive_elevation_m'] = recv_elev
+                        if (
+                            _done_count % _report_every == 0
+                            or _done_count == _total_locs
+                        ):
+                            _elapsed = time.monotonic() - _t_start
+                            _remaining = (
+                                _elapsed
+                                * (_total_locs - _done_count)
+                                / _done_count
+                            )
+                            _rm, _rs = divmod(int(_remaining), 60)
+                            _pct = 100.0 * _done_count / _total_locs
+                            _pct_str = (
+                                f'{_pct:.1f}%'
+                                f'  ({_done_count:,}/{_total_locs:,})'
+                            )
+                            _eta_str = f'~{_rm}m {_rs:02d}s remaining'
+                            print(
+                                f'\r  {_pct_str}  {_eta_str}   ',
+                                end='', flush=True,
+                            )
+                            pq.put((
+                                'progress', _pct_str, _eta_str,
+                            ))
+                print()  # newline after progress line
+
+            if _missing_tiles:
+                _skip_idx = df_study[
+                    df_study['field_strength_with_pattern_dBuV_m'].eq('')
+                    | df_study[
+                        'field_strength_with_pattern_dBuV_m'
+                    ].isna()
+                ].index
+                df_study = df_study.drop(
+                    index=_skip_idx
+                ).reset_index(drop=True)
+
+            pq.put(('status', 'Writing output files...'))
+            df_study.to_csv(study_file, index=False)
+            print(f'\nResults written to {study_file.name}')
+            _summary = [f'Results:   {study_file.name}']
+
+            if output_gpkg:
+                try:
+                    import geopandas as gpd
+                    from shapely.geometry import Point
+
+                    _gpkg_file = study_file.with_suffix('.gpkg')
+                    if _gpkg_file.exists() and _archive_n is not None:
+                        _gpkg_arch = _gpkg_file.with_name(
+                            f'{_gpkg_file.stem}_{_archive_n}'
+                            f'{_gpkg_file.suffix}'
+                        )
+                        _gpkg_file.rename(_gpkg_arch)
+                        print(
+                            f'Renamed {_gpkg_file.name}'
+                            f' to {_gpkg_arch.name}'
+                        )
+
+                    _gdf_tx = gpd.GeoDataFrame(
+                        {
+                            'label': [study_folder.name],
+                            'site_lon_lat': [
+                                _cfg['transmitter']['site_lon_lat']
+                            ],
+                            'frequency_ghz': [f],
+                            'erp_kw': [Ptx],
+                            'antenna_height_agl_m': [htg],
+                        },
+                        geometry=[Point(start_point[0], start_point[1])],
+                        crs='EPSG:4326',
+                    )
+                    _gdf_tx.to_file(
+                        _gpkg_file, layer='transmitter', driver='GPKG'
+                    )
+                    _gdf_study = gpd.GeoDataFrame(
+                        df_study,
+                        geometry=gpd.points_from_xy(
+                            df_study['longitude'], df_study['latitude']
+                        ),
+                        crs='EPSG:4326',
+                    )
+                    _gdf_study.to_file(
+                        _gpkg_file,
+                        layer='study_locations',
+                        driver='GPKG',
+                    )
+                    print(f'GeoPackage written to {_gpkg_file.name}')
+                    _summary.append(f'GeoPackage: {_gpkg_file.name}')
+                except ImportError:
+                    print(
+                        'geopandas not installed'
+                        ' — skipping GeoPackage output.'
+                    )
+
+            _txt_file = study_file.with_suffix('.txt')
+            if _txt_file.exists() and _archive_n is not None:
+                _txt_arch = _txt_file.with_name(
+                    f'{_txt_file.stem}_{_archive_n}{_txt_file.suffix}'
+                )
+                _txt_file.rename(_txt_arch)
+                print(f'Renamed {_txt_file.name} to {_txt_arch.name}')
+            _gpkg_name = (
+                study_file.with_suffix('.gpkg').name
+                if output_gpkg else 'n/a'
+            )
+            _az_pat = _cfg['paths'].get('azimuth_pattern', 'n/a')
+            _el_pat = _cfg['paths'].get('elevation_pattern', 'n/a')
+            _run_dt = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            _txt_lines = [
+                'P1812CovCalc Study Settings',
+                f'Run date/time : {_run_dt}',
+                '',
+                '[File Paths]',
+                f'study_folder          = {study_folder}',
+                f'tif_dir               = {tif_dir}',
+                f'lu_file               = {LU_file}',
+                f'clutter_height_lookup = {Clutter_height_lookup}',
+                f'azimuth_pattern       = {_az_pat}',
+                f'elevation_pattern     = {_el_pat}',
+                '',
+                '[Study Files]',
+                f'input_file  = {rx_file_path.name}',
+                f'output_csv  = {study_file.name}',
+                f'output_gpkg = {_gpkg_name}',
+                *(
+                    [f'point_spacing_m = {rx_gen_spacing:g}']
+                    if rx_gen_spacing is not None else []
+                ),
+                '',
+                '[Transmitter]',
+                f'site_lon_lat              = {_cfg["transmitter"]["site_lon_lat"]}',
+                f'frequency_ghz             = {f}',
+                f'erp_kw                    = {Ptx}',
+                f'antenna_height_agl_m      = {htg}',
+                f'antenna_tilt_heading_deg  = {ant_tilt_heading}',
+                f'antenna_tilt_down_deg     = {ant_tilt}',
+                f'polarisation              = {pol}',
+                '',
+                '[Run Parameters]',
+                f'path_interval_m        = {interval}',
+                f'climatic_zone          = {climatic_zone}',
+                f'time_percentage        = {p}',
+                f'location_percentage    = {pL}',
+                f'location_variability_db= {sigmaL}',
+                f'run_without_clutter    = {"yes" if no_clutter else "no"}',
+                f'output_gpkg            = {"yes" if output_gpkg else "no"}',
+            ]
+            _txt_file.write_text('\n'.join(_txt_lines) + '\n')
+            print(f'Settings written to {_txt_file.name}')
+            _summary.append(f'Settings:   {_txt_file.name}')
+
+            if _missing_tiles:
+                _n_skip = len(_missing_tiles)
+                _uniq = sorted(set(_missing_tiles))
+                print(f'\nSkipped {_n_skip} location(s) — missing DEM tiles:')
+                for _msg in _uniq:
+                    print(f'  {_msg}')
+                _summary.append(
+                    f'\nSkipped {_n_skip} location(s)'
+                    ' — see terminal for details.'
+                )
+
+            pq.put(('done', '\n'.join(_summary)))
+
+        except Exception:  # noqa: BLE001
+            pq.put(('error', _tb.format_exc()))
+
+    # ----------------------------------------------------------------
+    # Headless mode (--no-select)
+    # ----------------------------------------------------------------
+    if '--no-select' in sys.argv:
+        _input_dir = study_folder / 'input'
+        _output_dir = study_folder / 'output'
+        _input_dir.mkdir(exist_ok=True)
+        _output_dir.mkdir(exist_ok=True)
+        rx_file = _input_dir / 'receive_locations.csv'
+        if not rx_file.exists():
+            print(
+                f'No receive_locations.csv found in {_input_dir}. Exiting.'
+            )
+            sys.exit(1)
+        _hq: queue.Queue = queue.Queue()
+        _run_calculation(rx_file, None, _hq)
+        sys.exit(0)
+
+    # ----------------------------------------------------------------
+    # GUI mode
+    # ----------------------------------------------------------------
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, simpledialog
+
+    class StudyApp:
+        """Persistent main window for the P1812CovCalc study workflow.
+
+        Shows a settings dashboard before calculation, live progress
+        during the run, and Close / New Study after completion.
+        """
+
+        def __init__(self, root):
+            self.root = root
+            self.root.title('P1812CovCalc')
+            self.root.resizable(False, False)
+            self.root.attributes('-topmost', True)
+            self.rx_file = None
+            self.rx_gen_spacing = None
+            self._pq: queue.Queue = queue.Queue()
+            self._calc_thread = None
+            self._build_setup_frame()
+            self._build_calc_frame()
+            self._build_done_frame()
+
+        # --- Frame builders ---
+
+        def _build_setup_frame(self):
+            f = tk.Frame(self.root, padx=14, pady=10)
+            self._setup_frame = f
+            tk.Label(
+                f, text='P1812CovCalc', font=('', 12, 'bold'),
+            ).grid(row=0, column=0, columnspan=2, pady=(0, 8))
+
+            self._lv_folder = self._info_row(f, 1, 'Study Folder:')
+            self._lv_rx = self._info_row(f, 2, 'Locations File:')
+            self._lv_points = self._info_row(f, 3, 'Points:')
+            self._lv_spacing = self._info_row(f, 4, 'Path Spacing:')
+            self._lv_clutter = self._info_row(f, 5, 'Clutter:')
+
+            tk.Frame(f, height=1, bg='#aaa').grid(
+                row=6, column=0, columnspan=2, sticky='ew', pady=7,
+            )
+
+            _bf = tk.Frame(f)
+            _bf.grid(row=7, column=0, columnspan=2)
+            tk.Button(
+                _bf, text='Change Folder', width=15,
+                command=self._on_change_folder,
+            ).pack(side='left', padx=4)
+            tk.Button(
+                _bf, text='Change Locations', width=16,
+                command=self._on_change_locations,
+            ).pack(side='left', padx=4)
+            tk.Button(
+                _bf, text='Settings', width=10,
+                command=self._on_settings,
+            ).pack(side='left', padx=4)
+
+            tk.Frame(f, height=1, bg='#aaa').grid(
+                row=8, column=0, columnspan=2, sticky='ew', pady=7,
+            )
+
+            self._calc_btn = tk.Button(
+                f, text='Calculate Coverage',
+                command=self._on_calculate,
+                width=22, font=('', 10, 'bold'),
+                state='disabled',
+            )
+            self._calc_btn.grid(
+                row=9, column=0, columnspan=2, pady=(0, 4),
+            )
+
+        def _info_row(self, parent, row, label):
+            """Add a label+value row; return the StringVar for the value."""
+            tk.Label(
+                parent, text=label, anchor='e', width=16,
+            ).grid(row=row, column=0, sticky='e', pady=2, padx=(0, 4))
+            sv = tk.StringVar(value='—')
+            tk.Label(
+                parent, textvariable=sv, anchor='w', width=36,
+            ).grid(row=row, column=1, sticky='w', pady=2)
+            return sv
+
+        def _build_calc_frame(self):
+            f = tk.Frame(self.root, padx=14, pady=10)
+            self._calc_frame = f
+            tk.Label(
+                f, text='Calculating…', font=('', 12, 'bold'),
+            ).grid(row=0, column=0, columnspan=2, pady=(0, 6))
+
+            self._cv_folder = self._info_row(f, 1, 'Study Folder:')
+            self._cv_rx = self._info_row(f, 2, 'Locations File:')
+
+            tk.Frame(f, height=1, bg='#aaa').grid(
+                row=3, column=0, columnspan=2, sticky='ew', pady=7,
+            )
+
+            self._sv_status = tk.StringVar(value='Starting…')
+            self._sv_progress = tk.StringVar(value='')
+            self._sv_eta = tk.StringVar(value='')
+            tk.Label(
+                f, textvariable=self._sv_status, anchor='w',
+            ).grid(row=4, column=0, columnspan=2, sticky='w')
+            tk.Label(
+                f, textvariable=self._sv_progress, anchor='w',
+            ).grid(row=5, column=0, columnspan=2, sticky='w')
+            tk.Label(
+                f, textvariable=self._sv_eta, anchor='w',
+            ).grid(row=6, column=0, columnspan=2, sticky='w')
+
+        def _build_done_frame(self):
+            f = tk.Frame(self.root, padx=14, pady=10)
+            self._done_frame = f
+            tk.Label(
+                f, text='Study Complete', font=('', 12, 'bold'),
+            ).pack(pady=(0, 6))
+            self._sv_done = tk.StringVar(value='')
+            tk.Label(
+                f, textvariable=self._sv_done,
+                justify='left', anchor='w',
+            ).pack(fill='x', pady=4)
+            tk.Frame(f, height=1, bg='#aaa').pack(fill='x', pady=7)
+            _bf = tk.Frame(f)
+            _bf.pack()
+            tk.Button(
+                _bf, text='Close', width=12,
+                command=self.root.destroy,
+            ).pack(side='left', padx=8)
+            tk.Button(
+                _bf, text='New Study', width=12,
+                command=self._on_new_study,
+            ).pack(side='left', padx=8)
+
+        # --- Frame switching ---
+
+        def _show_setup(self):
+            self._calc_frame.pack_forget()
+            self._done_frame.pack_forget()
+            self._setup_frame.pack()
+            self._update_info()
+            self.root.deiconify()
+            self.root.lift()
+
+        def _show_calc(self):
+            self._setup_frame.pack_forget()
+            self._done_frame.pack_forget()
+            self._cv_folder.set(
+                study_folder.name if study_folder else '—'
+            )
+            _rx_lbl = self.rx_file.name if self.rx_file else '—'
+            if self.rx_file:
+                try:
+                    with open(self.rx_file) as _fh:
+                        _n = sum(1 for _ in _fh) - 1
+                    _rx_lbl += f'  ({_n:,} pts)'
+                except OSError:
+                    pass
+            self._cv_rx.set(_rx_lbl)
+            self._sv_status.set('Starting…')
+            self._sv_progress.set('')
+            self._sv_eta.set('')
+            self._calc_frame.pack()
+
+        def _show_done(self, summary):
+            self._calc_frame.pack_forget()
+            self._setup_frame.pack_forget()
+            self._sv_done.set(summary)
+            self._done_frame.pack()
+
+        # --- Info label refresh ---
+
+        def _update_info(self):
+            self._lv_folder.set(
+                study_folder.name if study_folder else '—'
+            )
+            if self.rx_file:
+                try:
+                    with open(self.rx_file) as _fh:
+                        _n = sum(1 for _ in _fh) - 1
+                    self._lv_rx.set(self.rx_file.name)
+                    self._lv_points.set(f'{_n:,}')
+                except OSError:
+                    self._lv_rx.set(self.rx_file.name)
+                    self._lv_points.set('—')
+            else:
+                self._lv_rx.set('—')
+                self._lv_points.set('—')
+            self._lv_spacing.set(f'{interval} m')
+            self._lv_clutter.set(
+                'Disabled' if no_clutter else 'Enabled'
+            )
+            self._calc_btn.config(
+                state='normal' if self.rx_file else 'disabled',
+            )
+
+        # --- Button callbacks ---
+
+        def _on_change_folder(self):
+            _initial = str(study_folder) if study_folder else '.'
+            while True:
+                _sel = filedialog.askdirectory(
+                    title='Select study folder',
+                    initialdir=_initial,
+                    parent=self.root,
+                )
+                if not _sel:
+                    return
+                _cand = Path(_sel)
+                _found = None
+                for _ in range(3):
+                    if (_cand / 'transmitter.conf').exists():
+                        _found = _cand
+                        break
+                    _cand = _cand.parent
+                if _found is None:
+                    messagebox.showerror(
+                        'No transmitter.conf',
+                        'Directory does not have a transmitter.conf'
+                        ' file.\n\nOpen a study directory containing a'
+                        ' transmitter.conf file.',
+                        parent=self.root,
+                    )
+                    _initial = str(Path(_sel).parent)
+                    continue
+                if _found != Path(str(study_folder).rstrip('/')):
+                    _save_study_folder_to_conf(_found)
+                    _reload_transmitter_conf(_found)
+                    self.rx_file = None
+                    self.rx_gen_spacing = None
+                    print(f'Study folder: {study_folder.name}')
+                break
+            _input_dir = study_folder / 'input'
+            _input_dir.mkdir(parents=True, exist_ok=True)
+            (study_folder / 'output').mkdir(parents=True, exist_ok=True)
+            self._update_info()
+
+        def _on_change_locations(self):
+            _input_dir = study_folder / 'input'
+            _input_dir.mkdir(exist_ok=True)
+
+            _choice = [None]
+            _done = tk.BooleanVar(self.root, value=False)
+            _dlg = tk.Toplevel(self.root)
+            _dlg.title('Receive Locations')
+            _dlg.attributes('-topmost', True)
+            _dlg.resizable(False, False)
+            _dlg.transient(self.root)
+
+            tk.Label(
+                _dlg, text='Select receive locations file:',
+            ).grid(
+                row=0, column=0, columnspan=3, padx=16, pady=(14, 10),
+            )
+            _bf = tk.Frame(_dlg)
+            _bf.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 14))
+
+            def _do(c):
+                _choice[0] = c
+                _done.set(True)
+
+            def _do_settings_in_dlg():
+                self._on_settings()
+
+            tk.Button(
+                _bf, text='Load existing CSV', width=16,
+                command=lambda: _do('load'),
+            ).pack(side='left', padx=4)
+            tk.Button(
+                _bf, text='Generate new', width=14,
+                command=lambda: _do('generate'),
+            ).pack(side='left', padx=4)
+            tk.Button(
+                _bf, text='Settings', width=10,
+                command=_do_settings_in_dlg,
+            ).pack(side='left', padx=4)
+
+            _dlg.protocol('WM_DELETE_WINDOW', lambda: _done.set(True))
+            _dlg.grab_set()
+            _dlg.after(50, _dlg.lift)
+            _dlg.after(50, _dlg.focus_force)
+            self.root.wait_variable(_done)
+            _dlg.destroy()
+
+            if _choice[0] is None:
+                return
+
+            if _choice[0] == 'load':
+                while True:
+                    _picked = filedialog.askopenfilename(
+                        title='Select receive locations CSV',
+                        initialdir=str(_input_dir),
+                        filetypes=[
+                            ('CSV files', '*.csv'),
+                            ('All files', '*.*'),
+                        ],
+                        parent=self.root,
+                    )
+                    if not _picked:
+                        return
+                    if _validate_rx_csv(_picked):
+                        self.rx_file = Path(_picked)
+                        self.rx_gen_spacing = None
+                        break
+                    messagebox.showerror(
+                        'Invalid file',
+                        f'The selected file is missing required columns:\n'
+                        f'{", ".join(sorted(_RX_REQUIRED))}\n\n'
+                        'Please choose another file.',
+                        parent=self.root,
+                    )
+            else:
+                _fname_in = simpledialog.askstring(
+                    'Output filename',
+                    'Filename for the new receive locations CSV\n'
+                    '(saved in the input folder):',
+                    initialvalue='receive_locations.csv',
+                    parent=self.root,
+                )
+                if not _fname_in:
+                    return
+                _fname = _fname_in.strip()
+                if not _fname.lower().endswith('.csv'):
+                    _fname += '.csv'
+
+                while True:
+                    _r_in = simpledialog.askstring(
+                        'Study radius',
+                        f'Study radius in km (default {_DEF_R}):',
+                        initialvalue=str(_DEF_R),
+                        parent=self.root,
+                    )
+                    if _r_in is None:
+                        return
+                    _s_in = simpledialog.askstring(
+                        'Point spacing',
+                        f'Point spacing in meters (default {_DEF_S}):',
+                        initialvalue=str(_DEF_S),
+                        parent=self.root,
+                    )
+                    if _s_in is None:
+                        return
+                    try:
+                        _radius = (
+                            float(_r_in) if _r_in.strip()
+                            else float(_DEF_R)
+                        )
+                        _spacing = (
+                            float(_s_in) if _s_in.strip()
+                            else float(_DEF_S)
+                        )
+                    except ValueError:
+                        messagebox.showerror(
+                            'Invalid input',
+                            'Please enter numeric values.',
+                            parent=self.root,
+                        )
+                        continue
+                    _n_est = int(
+                        math.pi * (_radius * 1000 / _spacing) ** 2
+                    )
+                    if _n_est > 100_000 and messagebox.askyesno(
+                        'Large study',
+                        f'Estimated {_n_est:,} locations — this may'
+                        ' take a long time.\n\nRevise radius or spacing?',
+                        parent=self.root,
+                    ):
+                        continue
+                    break
+
+                _out_path = _input_dir / _fname
+                write_receive_locations(
+                    point_spacing=_spacing,
+                    study_radius_km=_radius,
+                    output_path=_out_path,
+                )
+                self.rx_file = _out_path
+                self.rx_gen_spacing = _spacing
+
+            self._update_info()
+
+        def _on_settings(self):
+            """Edit run_without_clutter and path_interval_m."""
             _conf_path = study_folder / 'transmitter.conf'
             _orig_clutter = (
                 _cfg['transmitter'].get('run_without_clutter', 'no').strip()
@@ -645,19 +1419,22 @@ if __name__ == "__main__":
                 _cfg['transmitter'].get('path_interval_m', '100').strip()
             )
 
-            _sdlg = tk.Toplevel(_tk_root)
+            _sdlg = tk.Toplevel(self.root)
             _sdlg.title('Settings')
             _sdlg.attributes('-topmost', True)
             _sdlg.resizable(False, False)
+            _sdlg.transient(self.root)
 
-            _clutter_var = tk.BooleanVar(value=_orig_clutter.lower() == 'yes')
+            _clutter_var = tk.BooleanVar(
+                value=_orig_clutter.lower() == 'yes'
+            )
             _interval_var = tk.StringVar(value=_orig_interval)
             _pad = {'padx': 12, 'pady': 5}
 
             tk.Checkbutton(
-                _sdlg, text='Run without clutter', variable=_clutter_var,
+                _sdlg, text='Run without clutter',
+                variable=_clutter_var,
             ).grid(row=0, column=0, columnspan=2, sticky='w', **_pad)
-
             tk.Label(
                 _sdlg, text='Path profile sampling interval (m):',
             ).grid(row=1, column=0, sticky='e', **_pad)
@@ -682,24 +1459,24 @@ if __name__ == "__main__":
                 _new_clutter = 'yes' if _clutter_var.get() else 'no'
                 _lines = _conf_path.read_text().splitlines()
                 _out_lines = []
-                _clutter_found = _interval_found = False
+                _cf = _ivf = False
                 for _ln in _lines:
                     _s = _ln.strip()
                     if _s.startswith('run_without_clutter') and '=' in _s:
                         _out_lines.append(
                             f'run_without_clutter = {_new_clutter}'
                         )
-                        _clutter_found = True
+                        _cf = True
                     elif _s.startswith('path_interval_m') and '=' in _s:
                         _out_lines.append(f'path_interval_m = {_new_iv}')
-                        _interval_found = True
+                        _ivf = True
                     else:
                         _out_lines.append(_ln)
-                if not _clutter_found:
+                if not _cf:
                     _out_lines.append(
                         f'run_without_clutter = {_new_clutter}'
                     )
-                if not _interval_found:
+                if not _ivf:
                     _out_lines.append(f'path_interval_m = {_new_iv}')
                 _conf_path.write_text('\n'.join(_out_lines) + '\n')
                 _cfg.read(_conf_path)
@@ -707,555 +1484,76 @@ if __name__ == "__main__":
                 interval = _int_val
                 _sdlg.destroy()
 
-            def _cancel():
-                _sdlg.destroy()
-
             _sbf = tk.Frame(_sdlg)
             _sbf.grid(row=2, column=0, columnspan=2, pady=(4, 12))
-            tk.Button(_sbf, text='Save', width=8, command=_save).pack(
-                side=tk.LEFT, padx=6,
-            )
-            tk.Button(_sbf, text='Cancel', width=8, command=_cancel).pack(
-                side=tk.LEFT, padx=6,
-            )
+            tk.Button(
+                _sbf, text='Save', width=8, command=_save,
+            ).pack(side='left', padx=6)
+            tk.Button(
+                _sbf, text='Cancel', width=8, command=_sdlg.destroy,
+            ).pack(side='left', padx=6)
 
-            _sdlg.transient(_tk_root)
             _sdlg.grab_set()
             _sdlg.after(50, _sdlg.lift)
             _sdlg.after(50, _sdlg.focus_force)
-            _tk_root.wait_window(_sdlg)
+            self.root.wait_window(_sdlg)
+            self._update_info()
 
-        # Three-button dialog — reuse _tk_root directly (deiconify) so the
-        # window manager treats it as a primary window and shows it reliably.
-        _rx_choice = [None]
-        _done_var = tk.BooleanVar(_tk_root, value=False)
-
-        for _w in _tk_root.winfo_children():
-            _w.destroy()
-        _tk_root.title('Receive locations')
-        _tk_root.attributes('-topmost', True)
-        _tk_root.resizable(False, False)
-        _tk_root.deiconify()
-        _tk_root.lift()
-        _tk_root.focus_force()
-
-        tk.Label(
-            _tk_root,
-            text='Select receive locations file:',
-        ).grid(row=0, column=0, columnspan=3, padx=16, pady=(14, 10))
-
-        def _do_load():
-            _rx_choice[0] = 'load'
-            _done_var.set(True)
-
-        def _do_generate():
-            _rx_choice[0] = 'generate'
-            _done_var.set(True)
-
-        def _on_close():
-            _done_var.set(True)
-
-        _mbf = tk.Frame(_tk_root)
-        _mbf.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 14))
-        tk.Button(
-            _mbf, text='Load existing CSV', width=16, command=_do_load,
-        ).pack(side=tk.LEFT, padx=4)
-        tk.Button(
-            _mbf, text='Generate new', width=14, command=_do_generate,
-        ).pack(side=tk.LEFT, padx=4)
-        tk.Button(
-            _mbf, text='Settings', width=10, command=_show_settings,
-        ).pack(side=tk.LEFT, padx=4)
-
-        _tk_root.protocol('WM_DELETE_WINDOW', _on_close)
-        _tk_root.wait_variable(_done_var)
-        _tk_root.withdraw()
-
-        if _rx_choice[0] is None:
-            _tk_root.destroy()
-            print('Cancelled. Exiting.')
-            sys.exit(0)
-
-        _load = (_rx_choice[0] == 'load')
-        _rx_gen_spacing = None  # set below only when a new file is generated
-
-        if _load:
-            while True:
-                _picked = filedialog.askopenfilename(
-                    title='Select receive locations CSV',
-                    initialdir=str(_input_dir),
-                    filetypes=[('CSV files', '*.csv'), ('All files', '*.*')],
-                    parent=_tk_root,
-                )
-                if not _picked:
-                    _tk_root.destroy()
-                    print('No file selected. Exiting.')
-                    sys.exit(0)
-                if _validate_rx_csv(_picked):
-                    rx_file = Path(_picked)
-                    break
-                messagebox.showerror(
-                    'Invalid file',
-                    f'The selected file is missing required columns:\n'
-                    f'{", ".join(sorted(_RX_REQUIRED))}\n\nPlease choose another file.',
-                    parent=_tk_root,
-                )
-        else:
-            _fname_in = simpledialog.askstring(
-                'Output filename',
-                'Filename for the new receive locations CSV\n(saved in the input folder):',
-                initialvalue='receive_locations.csv',
-                parent=_tk_root,
+        def _on_calculate(self):
+            self._show_calc()
+            self._pq = queue.Queue()
+            self._calc_thread = threading.Thread(
+                target=self._calc_thread_fn, daemon=True,
             )
-            if not _fname_in:
-                _tk_root.destroy()
-                print('Cancelled. Exiting.')
-                sys.exit(0)
-            _fname = _fname_in.strip()
-            if not _fname.lower().endswith('.csv'):
-                _fname += '.csv'
+            self._calc_thread.start()
+            self.root.after(200, self._poll_progress)
 
-            while True:
-                _r_in = simpledialog.askstring(
-                    'Study radius',
-                    f'Study radius in km (default {_DEF_R}):',
-                    initialvalue=str(_DEF_R),
-                    parent=_tk_root,
-                )
-                if _r_in is None:
-                    _tk_root.destroy()
-                    print('Cancelled. Exiting.')
-                    sys.exit(0)
-                _s_in = simpledialog.askstring(
-                    'Point spacing',
-                    f'Point spacing in meters (default {_DEF_S}):',
-                    initialvalue=str(_DEF_S),
-                    parent=_tk_root,
-                )
-                if _s_in is None:
-                    _tk_root.destroy()
-                    print('Cancelled. Exiting.')
-                    sys.exit(0)
-                try:
-                    _radius = float(_r_in) if _r_in.strip() else float(_DEF_R)
-                    _spacing = float(_s_in) if _s_in.strip() else float(_DEF_S)
-                except ValueError:
-                    messagebox.showerror(
-                        'Invalid input', 'Please enter numeric values.',
-                        parent=_tk_root,
-                    )
-                    continue
-                _n_est = int(math.pi * (_radius * 1000 / _spacing) ** 2)
-                if _n_est > 100_000 and messagebox.askyesno(
-                    'Large study',
-                    f'Estimated {_n_est:,} locations — this may take a long time.\n\n'
-                    'Revise radius or spacing?',
-                    parent=_tk_root,
-                ):
-                    continue
-                break
-
-            rx_file = _input_dir / _fname
-            write_receive_locations(
-                point_spacing=_spacing,
-                study_radius_km=_radius,
-                output_path=rx_file,
+        def _calc_thread_fn(self):
+            _run_calculation(
+                self.rx_file, self.rx_gen_spacing, self._pq,
             )
-            _rx_gen_spacing = _spacing
 
-        _tk_root.destroy()
-    else:
-        # --no-select: fall back to receive_locations.csv
-        rx_file = _input_dir / 'receive_locations.csv'
-        _rx_gen_spacing = None
-        if not rx_file.exists():
-            print(f'No receive_locations.csv found in {_input_dir}. Exiting.')
-            sys.exit(1)
-
-    # Output file name is derived from the input file name: <stem>_out.csv
-    study_file = _output_dir / (rx_file.stem + '_out.csv')
-
-    print(f'Receive locations file: {rx_file.name}', flush=True)
-
-    df_rx = pd.read_csv(rx_file)
-    _study_existed = study_file.exists()
-    _needs_rebuild = not _study_existed
-    if not _needs_rebuild:
-        _df_ex = pd.read_csv(study_file)
-        _result_cols = {
-            'field_strength_dBuV_m',
-            'field_strength_with_pattern_dBuV_m',
-            'pattern_elevation_deg',
-            'receive_elevation_m',
-        }
-        _input_cols = [c for c in df_rx.columns if c not in _result_cols]
-        _ex_input_cols = [c for c in _input_cols if c in _df_ex.columns]
-        _needs_rebuild = (
-            len(_df_ex) != len(df_rx)
-            or not df_rx[_input_cols].reset_index(drop=True).equals(
-                _df_ex[_ex_input_cols].reset_index(drop=True)
-            )
-        )
-    _archive_n = None  # version number used when archiving study_locations.csv
-    if _needs_rebuild:
-        print('Calculating paths', flush=True)
-        if _study_existed:
-            _archive_n = 1
-            while True:
-                _archive = study_file.with_name(
-                    f'{study_file.stem}_{_archive_n}{study_file.suffix}'
-                )
-                if not _archive.exists():
-                    break
-                _archive_n += 1
-            study_file.rename(_archive)
-            print(f'Renamed {study_file.name} to {_archive.name}')
-        for col in (
-            'field_strength_dBuV_m',
-            'field_strength_with_pattern_dBuV_m',
-            'pattern_elevation_deg',
-            'receive_elevation_m',
-        ):
-            if col not in df_rx.columns:
-                df_rx[col] = ''
-        df_rx.to_csv(study_file, index=False)
-        print(f'Created {study_file.name} from {rx_file.name}')
-    df_study = pd.read_csv(study_file)
-    verbose = len(df_study) == 1
-
-    # Pre-load antenna pattern CSVs once; reused on every location iteration.
-    _az_data = load_pattern_csv(_cfg['paths']['azimuth_pattern'], verbose=verbose)
-    _el_data = load_pattern_csv(_cfg['paths']['elevation_pattern'], verbose=verbose)
-
-    _missing_tiles: list = []
-
-    # Scan every location once to collect the unique DEM tile sets needed.
-    # This drives both the NLCD tile-cache build and the DEM pre-load.
-    _scan_tile_combos: set = set()
-    _scan_dem_paths: set = set()
-    for _loc_row in df_study.itertuples(index=False):
-        _end_pt = (float(_loc_row.longitude), float(_loc_row.latitude))
-        try:
-            _tiles = find_tif_tiles(tif_dir, start_point, _end_pt)
-            _scan_tile_combos.add(tuple(sorted(str(p) for p in _tiles)))
-            _scan_dem_paths.update(_tiles)
-        except FileNotFoundError:
-            pass  # reported per-location later
-
-    # Build NLCD tile-keyed caches (persistent, reused across studies).
-    if no_clutter:
-        _study_nlcd_file = None
-        print('Clutter disabled — NLCD data will not be loaded.')
-    else:
-        _study_nlcd_file = get_study_nlcd_from_tile_caches(
-            LU_file, list(_scan_dem_paths), verbose=True,
-        )
-
-    # Pre-load all DEM raster data in the main process so workers receive
-    # tile arrays via pickle rather than re-reading from disk independently.
-    _preloaded_tif_cache: dict = {}
-    if _scan_tile_combos:
-        print(
-            f'Pre-loading {len(_scan_tile_combos)} DEM tile set(s) ...',
-            flush=True,
-        )
-        for _combo in _scan_tile_combos:
-            _combo_paths = list(_combo)
-            if len(_combo_paths) == 1:
-                with rasterio.open(_combo_paths[0]) as _src:
-                    _preloaded_tif_cache[_combo] = (
-                        _src.read(1), _src.crs, _src.transform,
-                        _src.height, _src.width,
-                    )
-            else:
-                _dss = [rasterio.open(p) for p in _combo_paths]
-                try:
-                    _mrg, _tfm = rasterio_merge(_dss)
-                    _preloaded_tif_cache[_combo] = (
-                        _mrg[0], _dss[0].crs, _tfm,
-                        _mrg[0].shape[0], _mrg[0].shape[1],
-                    )
-                finally:
-                    for _ds in _dss:
-                        _ds.close()
-
-    if verbose:
-        # Single-location: sequential with full verbose output
-        _tif_cache: dict = _preloaded_tif_cache
-        _nlcd_data_cache: dict = {}
-
-        for idx, _loc in df_study.iterrows():
-            end_point = (float(_loc['longitude']), float(_loc['latitude']))
-            hrg = float(_loc['rcv_ant_hgt'])
-
+        def _poll_progress(self):
             try:
-                tif_files = find_tif_tiles(tif_dir, start_point, end_point)
-                df_path_elevations = extract_elevation_along_path(
-                    tif_files, start_point, end_point, interval,
-                    verbose=False, tif_cache=_tif_cache,
-                )
+                while True:
+                    msg = self._pq.get_nowait()
+                    kind = msg[0]
+                    if kind == 'status':
+                        self._sv_status.set(msg[1])
+                    elif kind == 'progress':
+                        self._sv_progress.set(msg[1])
+                        self._sv_eta.set(msg[2])
+                    elif kind == 'done':
+                        self._show_done(msg[1])
+                        return
+                    elif kind == 'error':
+                        messagebox.showerror(
+                            'Calculation Error', msg[1],
+                            parent=self.root,
+                        )
+                        self._show_setup()
+                        return
+            except queue.Empty:
+                pass
+            self.root.after(200, self._poll_progress)
 
-                # -------------   Land use data  ----------------
+        def _on_new_study(self):
+            self.rx_file = None
+            self.rx_gen_spacing = None
+            self._show_setup()
+            self.root.after(100, self._on_change_folder)
 
-                Longitude_points = df_path_elevations['Longitude_DD'].to_list()
-                Latitude_points = df_path_elevations['Latitude_DD'].to_list()
-                area_dim = (
-                    min(Longitude_points), min(Latitude_points),
-                    max(Longitude_points), max(Latitude_points),
-                )
-                bounds = (
-                    math.floor(min(Longitude_points)), math.floor(min(Latitude_points)),
-                    math.ceil(max(Longitude_points)), math.ceil(max(Latitude_points)),
-                )
+    _root = tk.Tk()
+    _root.withdraw()
+    _app = StudyApp(_root)
 
-                ### Change to pandas.dataframe
-                coords = []
-                for i in range(len(Latitude_points)):
-                    coordinates = (Longitude_points[i], Latitude_points[i])
-                    coords.append(coordinates)
+    def _initial_setup():
+        _app._on_change_folder()
+        # Show the main window first so Toplevels have a visible parent,
+        # then open the locations dialog after the event loop ticks.
+        _app._show_setup()
+        if _app.rx_file is None:
+            _root.after(50, _app._on_change_locations)
 
-                if no_clutter:
-                    df_path = df_path_elevations.copy()
-                    df_path['Land_Use'] = None
-                    df_path['Clutter_Height'] = 0.0
-                else:
-                    df_path = get_land_use(
-                        _study_nlcd_file, df_path_elevations,
-                        nlcd_data_cache=_nlcd_data_cache,
-                    )
-                    df_path = clutter_to_height(Clutter_height_lookup, df_path)
-
-                _path_end_km = df_path['Distance_KM'].max()
-                df_path.loc[
-                    df_path['Distance_KM'] > _path_end_km - _CLUTTER_CLEAR_END_KM,
-                    'Clutter_Height',
-                ] = 0.0
-
-                # Calculate path loss and field strength
-                lam_t = start_point[0]  # Transmitter longitude (deg)
-                phi_t = start_point[1]  # Transmitter latitude (deg)
-                lam_r = end_point[0]    # Receiver longitude (deg)
-                phi_r = end_point[1]    # Receiver latitude (deg)
-
-                d = df_path['Distance_KM'].to_numpy(dtype='d')
-                h = df_path['Elevation'].to_numpy(dtype='d')
-                R = df_path['Clutter_Height'].to_numpy(dtype='d')
-                # Radio-climatic zone (1 - Sea, 3 - Coastal land, 4 - Inland)
-                zone = np.full(len(df_path), climatic_zone, dtype='d')
-
-                Lb, Ep = P1812.bt_loss(
-                    f, p, d, h, R, zone, htg, hrg, pol, phi_t, phi_r,
-                    lam_t, lam_r, pL=pL, sigmaL=sigmaL, Ptx=Ptx,
-                )
-
-                _az_coords = list(zip(
-                    df_path_elevations['Latitude_DD'],
-                    df_path_elevations['Longitude_DD'],
-                ))
-                _az_elevations = df_path_elevations['Elevation'].tolist()
-                _az_elevations[0] += htg
-                _az_elevations[-1] += hrg
-                az_el = analyze_rf_profile(_az_coords, _az_elevations)
-
-                # Use first obstruction angles for pattern lookup when path is blocked;
-                # the signal diffracts at the obstacle so the incident direction matters.
-                if az_el['is_obstructed']:
-                    pattern_az = az_el['first_obstruction_azimuth_deg']
-                    pattern_el = az_el['first_obstruction_elevation_angle_deg']
-                    pattern_target = 'first obstruction'
-                else:
-                    pattern_az = az_el['end_azimuth_deg']
-                    pattern_el = az_el['end_elevation_angle_deg']
-                    pattern_target = 'receive site'
-
-                rel_field = get_tilted_field_cubic(
-                    pattern_az, pattern_el, ant_tilt_heading, ant_tilt,
-                    verbose=True, az_data=_az_data, el_data=_el_data,
-                )
-
-                combined = rel_field['combined']
-                pattern_loss_db = (
-                    20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
-                )
-                Ep_with_pattern = Ep + pattern_loss_db
-
-
-                df_study.at[idx, 'field_strength_dBuV_m'] = round(Ep, 2)
-                df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = round(Ep_with_pattern, 2)
-                df_study.at[idx, 'pattern_elevation_deg'] = round(pattern_el, 3)
-                df_study.at[idx, 'receive_elevation_m'] = round(
-                    float(df_path_elevations['Elevation'].iloc[-1]), 1
-                )
-
-            except (FileNotFoundError, ValueError) as exc:
-                _missing_tiles.append(str(exc))
-                print(f'  Skipping location {idx}: {exc}')
-
-    else:
-        # Multi-location: parallel processing via ProcessPoolExecutor.
-        n_workers = min(len(df_study), os.cpu_count() or 1)
-        _task_args = [
-            (idx, float(row['longitude']), float(row['latitude']),
-             float(row['rcv_ant_hgt']))
-            for idx, row in df_study.iterrows()
-        ]
-        _chunk_size = max(1, len(_task_args) // (n_workers * 4))
-
-        _total_locs = len(_task_args)
-        _show_progress = _total_locs > 5000
-        _is_tty = _show_progress and sys.stdout.isatty()
-        # TTY: refresh every ~1%; non-TTY: print every ~10%
-        _report_every = max(1, _total_locs // (100 if _is_tty else 10))
-        _done_count = 0
-        _t_start = time.monotonic()
-
-        with ProcessPoolExecutor(
-            max_workers=n_workers,
-            initializer=_worker_init,
-            initargs=(_az_data, _el_data, _study_nlcd_file, _preloaded_tif_cache),
-        ) as executor:
-            for idx, fs_raw, fs, el, recv_elev, missing in executor.map(
-                _compute_location, _task_args, chunksize=_chunk_size
-            ):
-                _done_count += 1
-                if missing is not None:
-                    _missing_tiles.append(missing)
-                    if not _show_progress:
-                        print(f'  Skipping location {idx}: {missing}')
-                    continue
-                df_study.at[idx, 'field_strength_dBuV_m'] = fs_raw
-                df_study.at[idx, 'field_strength_with_pattern_dBuV_m'] = fs
-                df_study.at[idx, 'pattern_elevation_deg'] = el
-                df_study.at[idx, 'receive_elevation_m'] = recv_elev
-                if _show_progress and (
-                    _done_count % _report_every == 0 or _done_count == _total_locs
-                ):
-                    _elapsed = time.monotonic() - _t_start
-                    _remaining = _elapsed * (_total_locs - _done_count) / _done_count
-                    _m, _s = divmod(int(_remaining), 60)
-                    _pct = 100.0 * _done_count / _total_locs
-                    _line = (
-                        f'  {_pct:5.1f}%  '
-                        f'({_done_count:,}/{_total_locs:,})  '
-                        f'~{_m}m {_s:02d}s remaining'
-                    )
-                    if _is_tty:
-                        print(f'\r{_line}   ', end='', flush=True)
-                    else:
-                        print(_line, flush=True)
-
-        if _is_tty:
-            print()  # move past the \r progress line
-
-    if _missing_tiles:
-        _skip_idx = df_study[
-            df_study['field_strength_with_pattern_dBuV_m'].eq('')
-            | df_study['field_strength_with_pattern_dBuV_m'].isna()
-        ].index
-        df_study = df_study.drop(index=_skip_idx).reset_index(drop=True)
-
-    df_study.to_csv(study_file, index=False)
-    print(f'\nResults written to {study_file.name}')
-
-    if output_gpkg:
-        try:
-            import geopandas as gpd
-            from shapely.geometry import Point
-
-            _gpkg_file = study_file.with_suffix('.gpkg')
-            if _gpkg_file.exists() and _archive_n is not None:
-                _gpkg_archive = _gpkg_file.with_name(
-                    f'{_gpkg_file.stem}_{_archive_n}{_gpkg_file.suffix}'
-                )
-                _gpkg_file.rename(_gpkg_archive)
-                print(f'Renamed {_gpkg_file.name} to {_gpkg_archive.name}')
-
-            _gdf_tx = gpd.GeoDataFrame(
-                {
-                    'label': [study_folder.name],
-                    'site_lon_lat': [_cfg['transmitter']['site_lon_lat']],
-                    'frequency_ghz': [f],
-                    'erp_kw': [Ptx],
-                    'antenna_height_agl_m': [htg],
-                },
-                geometry=[Point(start_point[0], start_point[1])],
-                crs='EPSG:4326',
-            )
-            _gdf_tx.to_file(_gpkg_file, layer='transmitter', driver='GPKG')
-
-            _gdf_study = gpd.GeoDataFrame(
-                df_study,
-                geometry=gpd.points_from_xy(
-                    df_study['longitude'], df_study['latitude']
-                ),
-                crs='EPSG:4326',
-            )
-            _gdf_study.to_file(_gpkg_file, layer='study_locations', driver='GPKG')
-
-            print(f'GeoPackage written to {_gpkg_file.name}')
-        except ImportError:
-            print('geopandas not installed — skipping GeoPackage output.')
-
-    # Write a settings summary text file alongside the output files,
-    # archiving any existing one with the same version number as the csv/gpkg.
-    _txt_file = study_file.with_suffix('.txt')
-    if _txt_file.exists() and _archive_n is not None:
-        _txt_archive = _txt_file.with_name(
-            f'{_txt_file.stem}_{_archive_n}{_txt_file.suffix}'
-        )
-        _txt_file.rename(_txt_archive)
-        print(f'Renamed {_txt_file.name} to {_txt_archive.name}')
-    _gpkg_name = study_file.with_suffix('.gpkg').name if output_gpkg else 'n/a'
-    _az_pat = _cfg['paths'].get('azimuth_pattern', 'n/a')
-    _el_pat = _cfg['paths'].get('elevation_pattern', 'n/a')
-    _run_dt = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    _txt_lines = [
-        'P1812CovCalc Study Settings',
-        f'Run date/time : {_run_dt}',
-        '',
-        '[File Paths]',
-        f'study_folder          = {study_folder}',
-        f'tif_dir               = {tif_dir}',
-        f'lu_file               = {LU_file}',
-        f'clutter_height_lookup = {Clutter_height_lookup}',
-        f'azimuth_pattern       = {_az_pat}',
-        f'elevation_pattern     = {_el_pat}',
-        '',
-        '[Study Files]',
-        f'input_file  = {rx_file.name}',
-        f'output_csv  = {study_file.name}',
-        f'output_gpkg = {_gpkg_name}',
-        *(
-            [f'point_spacing_m = {_rx_gen_spacing:g}']
-            if _rx_gen_spacing is not None
-            else []
-        ),
-        '',
-        '[Transmitter]',
-        f'site_lon_lat              = {_cfg["transmitter"]["site_lon_lat"]}',
-        f'frequency_ghz             = {f}',
-        f'erp_kw                    = {Ptx}',
-        f'antenna_height_agl_m      = {htg}',
-        f'antenna_tilt_heading_deg  = {ant_tilt_heading}',
-        f'antenna_tilt_down_deg     = {ant_tilt}',
-        f'polarisation              = {pol}',
-        '',
-        '[Run Parameters]',
-        f'path_interval_m        = {interval}',
-        f'climatic_zone          = {climatic_zone}',
-        f'time_percentage        = {p}',
-        f'location_percentage    = {pL}',
-        f'location_variability_db= {sigmaL}',
-        f'run_without_clutter    = {"yes" if no_clutter else "no"}',
-        f'output_gpkg            = {"yes" if output_gpkg else "no"}',
-    ]
-    _txt_file.write_text('\n'.join(_txt_lines) + '\n')
-    print(f'Settings written to {_txt_file.name}')
-
-    if _missing_tiles:
-        _unique_missing = sorted(set(_missing_tiles))
-        print(f'\nSkipped {len(_skip_idx)} location(s) — missing DEM tiles:')
-        for _msg in _unique_missing:
-            print(f'  {_msg}')
-
-
+    _root.after(100, _initial_setup)
+    _root.mainloop()
