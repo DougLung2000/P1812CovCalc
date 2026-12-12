@@ -1078,18 +1078,26 @@ if __name__ == "__main__":
 
             _bf = tk.Frame(f)
             _bf.grid(row=7, column=0, columnspan=2)
+            _brow1 = tk.Frame(_bf)
+            _brow1.pack()
             tk.Button(
-                _bf, text='Change Folder', width=15,
+                _brow1, text='Open Folder', width=16,
                 command=self._on_change_folder,
-            ).pack(side='left', padx=4)
+            ).pack(side='left', padx=4, pady=2)
             tk.Button(
-                _bf, text='Change Locations', width=16,
+                _brow1, text='New Folder…', width=16,
+                command=self._on_new_folder,
+            ).pack(side='left', padx=4, pady=2)
+            _brow2 = tk.Frame(_bf)
+            _brow2.pack()
+            tk.Button(
+                _brow2, text='Change Locations', width=16,
                 command=self._on_change_locations,
-            ).pack(side='left', padx=4)
+            ).pack(side='left', padx=4, pady=2)
             tk.Button(
-                _bf, text='Settings', width=10,
+                _brow2, text='Settings', width=16,
                 command=self._on_settings,
-            ).pack(side='left', padx=4)
+            ).pack(side='left', padx=4, pady=2)
 
             tk.Frame(f, height=1, bg='#aaa').grid(
                 row=8, column=0, columnspan=2, sticky='ew', pady=7,
@@ -1268,6 +1276,189 @@ if __name__ == "__main__":
             _input_dir.mkdir(parents=True, exist_ok=True)
             (study_folder / 'output').mkdir(parents=True, exist_ok=True)
             self._update_info()
+
+        def _on_new_folder(self):
+            """Create a new study folder with a transmitter.conf template."""
+            _parent_path = [
+                study_folder.parent if study_folder else Path.home()
+            ]
+
+            # --- Single dialog: shows create-in path + name entry ---
+            _dlg = tk.Toplevel(self.root)
+            _dlg.title('New Study Folder')
+            _dlg.resizable(False, False)
+            _dlg.grab_set()
+
+            _parent_var = tk.StringVar(value=str(_parent_path[0]))
+
+            def _browse_parent():
+                _sel = filedialog.askdirectory(
+                    title='Select parent directory',
+                    initialdir=_parent_var.get(),
+                    parent=_dlg,
+                )
+                if _sel:
+                    _parent_path[0] = Path(_sel)
+                    _parent_var.set(_sel)
+
+            tk.Label(_dlg, text='Create in:').grid(
+                row=0, column=0, padx=(12, 4), pady=(14, 4), sticky='e',
+            )
+            _par_entry = tk.Entry(
+                _dlg, textvariable=_parent_var, width=42, state='readonly',
+            )
+            _par_entry.grid(row=0, column=1, pady=(14, 4), sticky='w')
+            tk.Button(
+                _dlg, text='Browse…', command=_browse_parent,
+            ).grid(row=0, column=2, padx=(4, 12), pady=(14, 4))
+
+            tk.Label(_dlg, text='Folder name:').grid(
+                row=1, column=0, padx=(12, 4), pady=4, sticky='e',
+            )
+            _name_var = tk.StringVar()
+            _name_entry = tk.Entry(_dlg, textvariable=_name_var, width=42)
+            _name_entry.grid(
+                row=1, column=1, columnspan=2, padx=(0, 12), pady=4,
+                sticky='w',
+            )
+            _name_entry.focus_set()
+
+            _result = [None]
+
+            def _do_create():
+                _n = _name_var.get().strip()
+                if not _n:
+                    messagebox.showerror(
+                        'Name required',
+                        'Please enter a folder name.',
+                        parent=_dlg,
+                    )
+                    return
+                _result[0] = _n
+                _dlg.destroy()
+
+            _bf2 = tk.Frame(_dlg)
+            _bf2.grid(row=2, column=0, columnspan=3, pady=(8, 12))
+            tk.Button(
+                _bf2, text='Create', width=10, command=_do_create,
+            ).pack(side='left', padx=6)
+            tk.Button(
+                _bf2, text='Cancel', width=10, command=_dlg.destroy,
+            ).pack(side='left', padx=6)
+            _dlg.bind('<Return>', lambda _e: _do_create())
+            _dlg.after(50, _dlg.lift)
+            _dlg.after(50, _dlg.focus_force)
+
+            self.root.wait_window(_dlg)
+            if _result[0] is None:
+                return
+
+            _new_folder = _parent_path[0] / _result[0]
+            try:
+                _new_folder.mkdir(parents=True, exist_ok=False)
+            except FileExistsError:
+                messagebox.showerror(
+                    'Folder exists',
+                    f'"{_new_folder}" already exists.\n'
+                    'Choose a different name.',
+                    parent=self.root,
+                )
+                return
+            (_new_folder / 'input').mkdir()
+            (_new_folder / 'output').mkdir()
+
+            # --- Write transmitter.conf template ---
+            _tmpl = _new_folder / 'transmitter.conf'
+            _tmpl.write_text(
+                '[transmitter]\n'
+                '# Transmitter site location: longitude,latitude'
+                ' (decimal degrees, WGS-84)\n'
+                'site_lon_lat = -118.0000,34.0000\n'
+                '\n'
+                '# Carrier frequency in GHz\n'
+                'frequency_ghz = 0.698\n'
+                '\n'
+                '# Effective radiated power in kilowatts\n'
+                'erp_kw = 1000.0\n'
+                '\n'
+                '# Transmitter antenna height above ground level in metres\n'
+                'antenna_height_agl_m = 100.0\n'
+                '\n'
+                '# Antenna tilt heading (degrees true; 0 = North)\n'
+                'antenna_tilt_heading_deg = 0.0\n'
+                '\n'
+                '# Antenna mechanical tilt downward from horizontal (degrees)\n'
+                'antenna_tilt_down_deg = 0.0\n'
+                '\n'
+                '# Polarisation: 1 = horizontal, 2 = vertical\n'
+                'polarisation = 1\n'
+                '\n'
+                '# P.1812 time percentage (1-50)\n'
+                'time_percentage = 50\n'
+                '\n'
+                '# P.1812 climatic zone (1-6; 4 = temperate)\n'
+                'climatic_zone = 4\n'
+                '\n'
+                '# Location percentage\n'
+                'location_percentage = 50\n'
+                '\n'
+                '# Location variability standard deviation (dB)\n'
+                'location_variability_db = 5.5\n'
+                '\n'
+                '# Terrain profile sample interval in metres\n'
+                'path_interval_m = 100\n'
+                '\n'
+                '# Disable clutter heights: yes or no\n'
+                'run_without_clutter = no\n'
+                '\n'
+                '# Write a GeoPackage output file: yes or no\n'
+                'output_gpkg = yes\n'
+            )
+
+            # --- Show info dialog with path and Close button ---
+            _info = tk.Toplevel(self.root)
+            _info.title('Study Folder Created')
+            _info.resizable(False, False)
+            _info.grab_set()
+
+            tk.Label(
+                _info,
+                text='New study folder created.',
+                font=('', 10, 'bold'),
+            ).pack(padx=16, pady=(14, 4))
+            tk.Label(
+                _info,
+                text=(
+                    'Edit transmitter.conf before running the study.\n'
+                    'The template is at:'
+                ),
+                justify='left',
+            ).pack(padx=16, pady=(0, 4))
+
+            _path_var = tk.StringVar(value=str(_tmpl))
+            _path_entry = tk.Entry(
+                _info, textvariable=_path_var,
+                width=60, state='readonly',
+            )
+            _path_entry.pack(padx=16, pady=(0, 10))
+            _path_entry.xview_moveto(1.0)
+
+            def _close_info():
+                _info.destroy()
+                # Open the new folder in the system file manager
+                try:
+                    import subprocess
+                    subprocess.Popen(['xdg-open', str(_new_folder)])
+                except OSError:
+                    pass
+
+            tk.Button(
+                _info, text='Close', width=12, command=_close_info,
+            ).pack(pady=(0, 14))
+            _info.bind('<Return>', lambda _e: _close_info())
+            _info.after(50, _info.lift)
+            _info.after(50, _info.focus_force)
+            self.root.wait_window(_info)
 
         def _on_change_locations(self):
             _input_dir = study_folder / 'input'
@@ -1552,12 +1743,7 @@ if __name__ == "__main__":
     _app = StudyApp(_root)
 
     def _initial_setup():
-        _app._on_change_folder()
-        # Show the main window first so Toplevels have a visible parent,
-        # then open the locations dialog after the event loop ticks.
         _app._show_setup()
-        if _app.rx_file is None:
-            _root.after(50, _app._on_change_locations)
 
     _root.after(100, _initial_setup)
     _root.mainloop()
