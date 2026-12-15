@@ -1780,7 +1780,7 @@ if __name__ == "__main__":
                 )
                 if not _path:
                     return
-                _ok, _msg = check_fcc_facility_csv(Path(_path))
+                _ok, _msg, _fcc = check_fcc_facility_csv(Path(_path))
                 _status.set(_msg)
 
             tk.Button(
