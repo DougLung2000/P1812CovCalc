@@ -1035,7 +1035,282 @@ if __name__ == "__main__":
     # GUI mode
     # ----------------------------------------------------------------
     import tkinter as tk
-    from tkinter import filedialog, messagebox, simpledialog
+    from tkinter import messagebox, simpledialog, ttk
+
+    class _FilePicker(tk.Toplevel):
+        """Modal file picker that hides dot-files and sorts newest first.
+
+        result is set to the chosen file path string, or None on cancel.
+        """
+
+        def __init__(self, parent, title='Select file',
+                     initialdir=None, filetypes=None):
+            """filetypes: list of (label, '*.ext') pairs, or None for all."""
+            super().__init__(parent)
+            self.title(title)
+            self.result = None
+            self._filetypes = filetypes or []
+            self._current = Path(
+                initialdir if initialdir else Path.home()
+            ).expanduser()
+            self.resizable(True, True)
+            self.minsize(540, 380)
+            self.transient(parent)
+            self._build()
+            self._populate()
+            self.grab_set()
+            self.lift()
+            self.focus_force()
+
+        def _build(self):
+            # --- Navigation bar ---
+            _nav = tk.Frame(self)
+            _nav.pack(fill='x', padx=8, pady=(8, 0))
+            tk.Button(
+                _nav, text='↑ Up', width=6, command=self._go_up,
+            ).pack(side='left')
+            self._path_var = tk.StringVar()
+            tk.Entry(
+                _nav, textvariable=self._path_var, state='readonly',
+            ).pack(side='left', fill='x', expand=True, padx=(6, 0))
+
+            # --- File list ---
+            _lf = tk.Frame(self)
+            _lf.pack(fill='both', expand=True, padx=8, pady=4)
+            _sb = tk.Scrollbar(_lf, orient='vertical')
+            _sb.pack(side='right', fill='y')
+            self._tree = ttk.Treeview(
+                _lf, columns=('modified',),
+                show='headings', selectmode='browse',
+                yscrollcommand=_sb.set,
+            )
+            self._tree.heading('modified', text='Modified', anchor='w')
+            self._tree.column('modified', width=150, stretch=False)
+            self._tree.heading(
+                'modified', text='Name / Modified', anchor='w',
+            )
+            # Use a two-column layout: name + date
+            self._tree['columns'] = ('name', 'modified')
+            self._tree.heading('name', text='Name', anchor='w')
+            self._tree.heading('modified', text='Modified', anchor='w')
+            self._tree.column('name', width=320, stretch=True)
+            self._tree.column('modified', width=150, stretch=False)
+            self._tree['show'] = 'headings'
+            self._tree.pack(side='left', fill='both', expand=True)
+            _sb.config(command=self._tree.yview)
+            self._tree.bind('<Double-1>', self._on_double)
+            self._tree.bind('<<TreeviewSelect>>', self._on_select)
+            self._tree.tag_configure('dir', foreground='#0055cc')
+
+            # --- Filename entry ---
+            _ff = tk.Frame(self)
+            _ff.pack(fill='x', padx=8, pady=(0, 4))
+            tk.Label(_ff, text='File:', width=5, anchor='e').pack(side='left')
+            self._fname_var = tk.StringVar()
+            tk.Entry(_ff, textvariable=self._fname_var).pack(
+                side='left', fill='x', expand=True, padx=(4, 0),
+            )
+
+            # --- Buttons ---
+            _bf = tk.Frame(self)
+            _bf.pack(pady=(0, 10))
+            tk.Button(
+                _bf, text='OK', width=10, command=self._on_ok,
+            ).pack(side='left', padx=6)
+            tk.Button(
+                _bf, text='Cancel', width=10, command=self.destroy,
+            ).pack(side='left', padx=6)
+            self.bind('<Return>', lambda _e: self._on_ok())
+            self.bind('<Escape>', lambda _e: self.destroy())
+
+        def _populate(self):
+            self._tree.delete(*self._tree.get_children())
+            self._path_var.set(str(self._current))
+            try:
+                _entries = list(self._current.iterdir())
+            except PermissionError:
+                return
+            _entries = [e for e in _entries if not e.name.startswith('.')]
+            _dirs = sorted(
+                [e for e in _entries if e.is_dir()],
+                key=lambda e: e.stat().st_mtime, reverse=True,
+            )
+            _files = sorted(
+                [e for e in _entries if e.is_file()],
+                key=lambda e: e.stat().st_mtime, reverse=True,
+            )
+            if self._filetypes:
+                _exts = {
+                    pat.lstrip('*').lower()
+                    for _, pat in self._filetypes
+                    if pat not in ('*', '*.*')
+                }
+                if _exts:
+                    _files = [
+                        f for f in _files
+                        if f.suffix.lower() in _exts
+                    ]
+            _fmt = '%Y-%m-%d  %H:%M'
+            for _d in _dirs:
+                _mt = datetime.datetime.fromtimestamp(
+                    _d.stat().st_mtime,
+                ).strftime(_fmt)
+                self._tree.insert(
+                    '', 'end', iid=str(_d),
+                    values=(f'[{_d.name}]', _mt), tags=('dir',),
+                )
+            for _f in _files:
+                _mt = datetime.datetime.fromtimestamp(
+                    _f.stat().st_mtime,
+                ).strftime(_fmt)
+                self._tree.insert(
+                    '', 'end', iid=str(_f),
+                    values=(_f.name, _mt), tags=('file',),
+                )
+
+        def _go_up(self):
+            _p = self._current.parent
+            if _p != self._current:
+                self._current = _p
+                self._fname_var.set('')
+                self._populate()
+
+        def _on_double(self, _event):
+            _sel = self._tree.selection()
+            if not _sel:
+                return
+            _p = Path(_sel[0])
+            if _p.is_dir():
+                self._current = _p
+                self._fname_var.set('')
+                self._populate()
+            else:
+                self._fname_var.set(_p.name)
+                self._on_ok()
+
+        def _on_select(self, _event):
+            _sel = self._tree.selection()
+            if _sel:
+                _p = Path(_sel[0])
+                if _p.is_file():
+                    self._fname_var.set(_p.name)
+
+        def _on_ok(self):
+            _name = self._fname_var.get().strip()
+            if not _name:
+                return
+            _candidate = self._current / _name
+            if _candidate.is_file():
+                self.result = str(_candidate)
+                self.destroy()
+
+    class _DirPicker(tk.Toplevel):
+        """Modal directory picker that hides dot-directories, newest first.
+
+        result is set to the chosen directory path string, or None on cancel.
+        """
+
+        def __init__(self, parent, title='Select folder', initialdir=None):
+            super().__init__(parent)
+            self.title(title)
+            self.result = None
+            self._current = Path(
+                initialdir if initialdir else Path.home()
+            ).expanduser()
+            self.resizable(True, True)
+            self.minsize(480, 340)
+            self.transient(parent)
+            self._build()
+            self._populate()
+            self.grab_set()
+            self.lift()
+            self.focus_force()
+
+        def _build(self):
+            _nav = tk.Frame(self)
+            _nav.pack(fill='x', padx=8, pady=(8, 0))
+            tk.Button(
+                _nav, text='↑ Up', width=6, command=self._go_up,
+            ).pack(side='left')
+            self._path_var = tk.StringVar()
+            tk.Entry(
+                _nav, textvariable=self._path_var, state='readonly',
+            ).pack(side='left', fill='x', expand=True, padx=(6, 0))
+
+            _lf = tk.Frame(self)
+            _lf.pack(fill='both', expand=True, padx=8, pady=4)
+            _sb = tk.Scrollbar(_lf, orient='vertical')
+            _sb.pack(side='right', fill='y')
+            self._tree = ttk.Treeview(
+                _lf, columns=('modified',),
+                show='headings', selectmode='browse',
+                yscrollcommand=_sb.set,
+            )
+            self._tree.heading('modified', text='Folder / Modified', anchor='w')
+            self._tree['columns'] = ('name', 'modified')
+            self._tree.heading('name', text='Folder', anchor='w')
+            self._tree.heading('modified', text='Modified', anchor='w')
+            self._tree.column('name', width=300, stretch=True)
+            self._tree.column('modified', width=150, stretch=False)
+            self._tree['show'] = 'headings'
+            self._tree.pack(side='left', fill='both', expand=True)
+            _sb.config(command=self._tree.yview)
+            self._tree.bind('<Double-1>', self._on_double)
+
+            _lbl = tk.Label(
+                self,
+                text='Double-click to navigate; press OK to select current folder.',
+                fg='#555',
+            )
+            _lbl.pack(pady=(0, 2))
+
+            _bf = tk.Frame(self)
+            _bf.pack(pady=(0, 10))
+            tk.Button(
+                _bf, text='OK', width=10, command=self._on_ok,
+            ).pack(side='left', padx=6)
+            tk.Button(
+                _bf, text='Cancel', width=10, command=self.destroy,
+            ).pack(side='left', padx=6)
+            self.bind('<Return>', lambda _e: self._on_ok())
+            self.bind('<Escape>', lambda _e: self.destroy())
+
+        def _populate(self):
+            self._tree.delete(*self._tree.get_children())
+            self._path_var.set(str(self._current))
+            try:
+                _entries = list(self._current.iterdir())
+            except PermissionError:
+                return
+            _dirs = sorted(
+                [e for e in _entries
+                 if e.is_dir() and not e.name.startswith('.')],
+                key=lambda e: e.stat().st_mtime, reverse=True,
+            )
+            _fmt = '%Y-%m-%d  %H:%M'
+            for _d in _dirs:
+                _mt = datetime.datetime.fromtimestamp(
+                    _d.stat().st_mtime,
+                ).strftime(_fmt)
+                self._tree.insert(
+                    '', 'end', iid=str(_d), values=(_d.name, _mt),
+                )
+
+        def _go_up(self):
+            _p = self._current.parent
+            if _p != self._current:
+                self._current = _p
+                self._populate()
+
+        def _on_double(self, _event):
+            _sel = self._tree.selection()
+            if _sel:
+                self._current = Path(_sel[0])
+                self._populate()
+
+        def _on_ok(self):
+            self.result = str(self._current)
+            self.destroy()
 
     class StudyApp:
         """Persistent main window for the P1812CovCalc study workflow.
@@ -1048,7 +1323,6 @@ if __name__ == "__main__":
             self.root = root
             self.root.title('P1812CovCalc')
             self.root.resizable(False, False)
-            self.root.attributes('-topmost', True)
             self.rx_file = None
             self.rx_gen_spacing = None
             self._pq: queue.Queue = queue.Queue()
@@ -1250,13 +1524,15 @@ if __name__ == "__main__":
         # --- Button callbacks ---
 
         def _on_change_folder(self):
-            _initial = str(study_folder) if study_folder else '.'
+            _initial = str(study_folder) if study_folder else str(Path.home())
             while True:
-                _sel = filedialog.askdirectory(
+                _picker = _DirPicker(
+                    self.root,
                     title='Select study folder',
                     initialdir=_initial,
-                    parent=self.root,
                 )
+                self.root.wait_window(_picker)
+                _sel = _picker.result
                 if not _sel:
                     return
                 _cand = Path(_sel)
@@ -1298,19 +1574,21 @@ if __name__ == "__main__":
             _dlg = tk.Toplevel(self.root)
             _dlg.title('New Study Folder')
             _dlg.resizable(False, False)
+            _dlg.transient(self.root)
             _dlg.grab_set()
 
             _parent_var = tk.StringVar(value=str(_parent_path[0]))
 
             def _browse_parent():
-                _sel = filedialog.askdirectory(
+                _picker = _DirPicker(
+                    _dlg,
                     title='Select parent directory',
                     initialdir=_parent_var.get(),
-                    parent=_dlg,
                 )
-                if _sel:
-                    _parent_path[0] = Path(_sel)
-                    _parent_var.set(_sel)
+                _dlg.wait_window(_picker)
+                if _picker.result:
+                    _parent_path[0] = Path(_picker.result)
+                    _parent_var.set(_picker.result)
 
             tk.Label(_dlg, text='Create in:').grid(
                 row=0, column=0, padx=(12, 4), pady=(14, 4), sticky='e',
@@ -1430,6 +1708,7 @@ if __name__ == "__main__":
             _info = tk.Toplevel(self.root)
             _info.title('Study Folder Created')
             _info.resizable(False, False)
+            _info.transient(self.root)
             _info.grab_set()
 
             tk.Label(
@@ -1479,7 +1758,6 @@ if __name__ == "__main__":
             _done = tk.BooleanVar(self.root, value=False)
             _dlg = tk.Toplevel(self.root)
             _dlg.title('Receive Locations')
-            _dlg.attributes('-topmost', True)
             _dlg.resizable(False, False)
             _dlg.transient(self.root)
 
@@ -1523,15 +1801,14 @@ if __name__ == "__main__":
 
             if _choice[0] == 'load':
                 while True:
-                    _picked = filedialog.askopenfilename(
+                    _fp = _FilePicker(
+                        self.root,
                         title='Select receive locations CSV',
                         initialdir=str(_input_dir),
-                        filetypes=[
-                            ('CSV files', '*.csv'),
-                            ('All files', '*.*'),
-                        ],
-                        parent=self.root,
+                        filetypes=[('CSV files', '*.csv')],
                     )
+                    self.root.wait_window(_fp)
+                    _picked = _fp.result
                     if not _picked:
                         return
                     if _validate_rx_csv(_picked):
@@ -1627,7 +1904,6 @@ if __name__ == "__main__":
 
             _sdlg = tk.Toplevel(self.root)
             _sdlg.title('Settings')
-            _sdlg.attributes('-topmost', True)
             _sdlg.resizable(False, False)
             _sdlg.transient(self.root)
 
@@ -1754,13 +2030,20 @@ if __name__ == "__main__":
         def _on_fcc_csv(self):
             """Open an FCC facility CSV, validate its format, report result."""
             try:
-                from P1812CovCalc.fcc_facility import check_fcc_facility_csv
+                from P1812CovCalc.fcc_facility import (
+                    check_fcc_facility_csv,
+                    study_folder_name,
+                )
             except ImportError:
-                from fcc_facility import check_fcc_facility_csv
+                from fcc_facility import (
+                    check_fcc_facility_csv,
+                    study_folder_name,
+                )
 
             _dlg = tk.Toplevel(self.root)
             _dlg.title('Create from FCC Facility CSV')
             _dlg.resizable(False, False)
+            _dlg.transient(self.root)
             _dlg.grab_set()
 
             _status = tk.StringVar(value='Select an FCC facility CSV file.')
@@ -1772,23 +2055,76 @@ if __name__ == "__main__":
             _btn_frame = tk.Frame(_dlg)
             _btn_frame.pack(padx=16, pady=(4, 12))
 
+            _fcc_data = [None]  # holds the loaded row
+
+            _create_btn = tk.Button(
+                _btn_frame, text='Create Study Folder…',
+                width=20, state='disabled',
+            )
+
             def _browse():
-                _path = filedialog.askopenfilename(
+                _picker = _FilePicker(
+                    _dlg,
                     title='Select FCC facility CSV file',
-                    filetypes=[('CSV files', '*.csv'), ('All files', '*.*')],
-                    parent=_dlg,
+                    initialdir=str(study_folder) if study_folder else None,
+                    filetypes=[('CSV files', '*.csv')],
                 )
-                if not _path:
+                _dlg.wait_window(_picker)
+                _raw = _picker.result
+                if not _raw:
                     return
-                _ok, _msg, _fcc = check_fcc_facility_csv(Path(_path))
+                _ok, _msg, _fcc = check_fcc_facility_csv(Path(_raw))
                 _status.set(_msg)
+                _fcc_data[0] = _fcc if _ok and _fcc else None
+                _create_btn.config(
+                    state='normal' if _fcc_data[0] else 'disabled',
+                )
+
+            def _create_folder():
+                _fcc = _fcc_data[0]
+                if _fcc is None:
+                    return
+                _callsign = _fcc[0]
+                _file_num = _fcc[4] if len(_fcc) > 4 else ''
+                _fname = study_folder_name(_callsign, _file_num)
+                _parent_default = (
+                    str(study_folder.parent)
+                    if study_folder else str(Path.home())
+                )
+                _dp = _DirPicker(
+                    _dlg,
+                    title='Select parent directory for new study folder',
+                    initialdir=_parent_default,
+                )
+                _dlg.wait_window(_dp)
+                _parent_raw = _dp.result
+                if not _parent_raw:
+                    return
+                _new_folder = Path(_parent_raw) / _fname
+                try:
+                    _new_folder.mkdir(parents=True, exist_ok=False)
+                except FileExistsError:
+                    messagebox.showerror(
+                        'Folder exists',
+                        f'"{_new_folder}" already exists.',
+                        parent=_dlg,
+                    )
+                    return
+                (_new_folder / 'input').mkdir()
+                (_new_folder / 'output').mkdir()
+                _status.set(
+                    f'Study folder created:\n{_new_folder}'
+                )
+                _create_btn.config(state='disabled')
 
             tk.Button(
                 _btn_frame, text='Browse…', width=12, command=_browse,
-            ).pack(side='left', padx=6)
+            ).pack(side='left', padx=4)
+            _create_btn.config(command=_create_folder)
+            _create_btn.pack(side='left', padx=4)
             tk.Button(
-                _btn_frame, text='Close', width=12, command=_dlg.destroy,
-            ).pack(side='left', padx=6)
+                _btn_frame, text='Close', width=10, command=_dlg.destroy,
+            ).pack(side='left', padx=4)
             _dlg.after(50, _dlg.lift)
             _dlg.after(50, _dlg.focus_force)
             self.root.wait_window(_dlg)

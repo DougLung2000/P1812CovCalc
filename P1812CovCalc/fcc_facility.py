@@ -53,3 +53,15 @@ def check_fcc_facility_csv(path):
         f'Data found for {callsign},  File number {file_num}'
     )
     return True, msg, fcc
+
+
+def study_folder_name(callsign, file_num):
+    """Return a sanitised study folder name derived from callsign and file_num.
+
+    Spaces in file_num are replaced with underscores.  When file_num does not
+    already contain the callsign, the callsign is prepended with a hyphen.
+    """
+    name = file_num.replace(' ', '_')
+    if callsign.upper() not in name.upper():
+        name = f'{callsign}-{name}'
+    return name
