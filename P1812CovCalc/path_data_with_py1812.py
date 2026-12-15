@@ -1053,9 +1053,20 @@ if __name__ == "__main__":
             self.rx_gen_spacing = None
             self._pq: queue.Queue = queue.Queue()
             self._calc_thread = None
+            self._build_menu()
             self._build_setup_frame()
             self._build_calc_frame()
             self._build_done_frame()
+
+        def _build_menu(self):
+            _mb = tk.Menu(self.root)
+            _create_menu = tk.Menu(_mb, tearoff=0)
+            _create_menu.add_command(
+                label='Create from FCC facility CSV file…',
+                command=self._on_fcc_csv,
+            )
+            _mb.add_cascade(label='Create a study', menu=_create_menu)
+            self.root.config(menu=_mb)
 
         # --- Frame builders ---
 
@@ -1737,6 +1748,50 @@ if __name__ == "__main__":
             self.rx_gen_spacing = None
             self._show_setup()
             self.root.after(100, self._on_change_folder)
+
+        # --- Menu callbacks ---
+
+        def _on_fcc_csv(self):
+            """Open an FCC facility CSV, validate its format, report result."""
+            try:
+                from P1812CovCalc.fcc_facility import check_fcc_facility_csv
+            except ImportError:
+                from fcc_facility import check_fcc_facility_csv
+
+            _dlg = tk.Toplevel(self.root)
+            _dlg.title('Create from FCC Facility CSV')
+            _dlg.resizable(False, False)
+            _dlg.grab_set()
+
+            _status = tk.StringVar(value='Select an FCC facility CSV file.')
+            tk.Label(
+                _dlg, textvariable=_status,
+                width=52, anchor='w', justify='left', wraplength=380,
+            ).pack(padx=16, pady=(14, 4))
+
+            _btn_frame = tk.Frame(_dlg)
+            _btn_frame.pack(padx=16, pady=(4, 12))
+
+            def _browse():
+                _path = filedialog.askopenfilename(
+                    title='Select FCC facility CSV file',
+                    filetypes=[('CSV files', '*.csv'), ('All files', '*.*')],
+                    parent=_dlg,
+                )
+                if not _path:
+                    return
+                _ok, _msg = check_fcc_facility_csv(Path(_path))
+                _status.set(_msg)
+
+            tk.Button(
+                _btn_frame, text='Browse…', width=12, command=_browse,
+            ).pack(side='left', padx=6)
+            tk.Button(
+                _btn_frame, text='Close', width=12, command=_dlg.destroy,
+            ).pack(side='left', padx=6)
+            _dlg.after(50, _dlg.lift)
+            _dlg.after(50, _dlg.focus_force)
+            self.root.wait_window(_dlg)
 
     _root = tk.Tk()
     _root.withdraw()
