@@ -1,7 +1,21 @@
 """Utilities for importing FCC facility data into P1812CovCalc studies."""
 
+import configparser
 import csv
+import glob
+import math
 from pathlib import Path
+
+_PATTERNS_DIR = Path(__file__).parent.parent / 'Antenna_Patterns'
+DEFAULT_AZ_PATTERN = str(_PATTERNS_DIR / 'Non_Directional_AZ.csv')
+
+# TV channel centre frequencies in MHz, indexed as stored in FCC facility data.
+_CHANNEL_FREQ_MHZ = [
+    57, 63, 69, 79, 85,
+    177, 183, 189, 195, 201, 207, 213,
+    473, 479, 485, 491, 497, 503, 509, 515, 521, 527, 533,
+    539, 545, 551, 557, 563, 569, 575, 581, 587, 593, 599, 605,
+]
 
 
 def check_fcc_facility_csv(path):
@@ -53,6 +67,193 @@ def check_fcc_facility_csv(path):
         f'Data found for {callsign},  File number {file_num}'
     )
     return True, msg, fcc
+
+
+def _get_site_elevation_m(lon, lat, dem_folder):
+    """Return terrain elevation in metres at (lon, lat) from a USGS DEM tile.
+
+    Tiles are named USGS_1_n{N}w{W}_*.tif.  Returns None when no matching
+    tile is found or rasterio is unavailable.
+    """
+    try:
+        import rasterio
+    except ImportError:
+        return None
+
+    tile_lat = math.ceil(lat)
+    tile_lon = math.ceil(-lon)
+    pattern = str(
+        Path(dem_folder) / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif'
+    )
+    matches = glob.glob(pattern)
+    if not matches:
+        return None
+
+    with rasterio.open(min(matches)) as ds:
+        vals = list(ds.sample([(lon, lat)]))
+    if not vals:
+        return None
+    elev = float(vals[0][0])
+    return None if math.isnan(elev) else elev
+
+
+def _default_elevation_pattern(service_type, channel_str):
+    """Return (path_str, warning_str) for the default elevation pattern file.
+
+    path_str is None when the service type is unsupported (DTS).
+    warning_str is non-empty only for the DTS case.
+    Full-power services (DT, DTX) use OET69_FP_* files; all others use
+    OET69_LP_* files.
+    """
+    svc = service_type.strip().upper() if service_type else ''
+    if svc == 'DTS':
+        return (
+            None,
+            ('FCC file import of DTS facilities is not supported'
+             ' in this version.'),
+        )
+
+    try:
+        ch_num = int(channel_str)
+    except (ValueError, TypeError):
+        return None, ''
+
+    prefix = 'FP' if svc in ('DT', 'DTX') else 'LP'
+    if ch_num < 7:
+        band = 'L_VHF'
+    elif ch_num <= 13:
+        band = 'H_VHF'
+    else:
+        band = 'UHF'
+
+    # LP does not have a separate L_VHF file; use H_VHF for all VHF.
+    if prefix == 'LP' and band == 'L_VHF':
+        band = 'H_VHF'
+
+    fname = f'OET69_{prefix}_{band}_EL.csv'
+    return str(_PATTERNS_DIR / fname), ''
+
+
+def _apply_beam_tilt(src_path, study_folder, ebt_str):
+    """Return path to elevation pattern with electrical beam tilt applied.
+
+    When ebt_str represents zero, the original src_path is returned unchanged.
+    Otherwise every angle in the first column is shifted by ebt_value and the
+    result is saved to study_folder as EBT{ebt_str_safe}_{src_basename}.
+    """
+    try:
+        ebt = float(ebt_str)
+    except (ValueError, TypeError):
+        return src_path
+
+    if ebt == 0.0:
+        return src_path
+
+    safe = ebt_str.strip().replace('.', 'r')
+    out_name = f'EBT{safe}_{Path(src_path).name}'
+    out_path = Path(study_folder) / out_name
+
+    rows = []
+    with open(src_path, newline='', encoding='utf-8') as fh:
+        for line in csv.reader(fh):
+            if line:
+                angle = float(line[0]) + ebt
+                if angle <= 90:
+                    rows.append([str(angle)] + line[1:])
+            else:
+                rows.append(line)
+
+    with open(out_path, 'w', newline='', encoding='utf-8') as fh:
+        csv.writer(fh).writerows(rows)
+
+    return str(out_path)
+
+
+def apply_fcc_to_transmitter_conf(fcc, conf_path, dem_folder=None):
+    """Overwrite (or add) FCC-sourced keys in an existing transmitter.conf.
+
+    Reads the file at conf_path, updates FCC-derived fields in the
+    [transmitter] section, and writes the file back.  Keys are added when
+    they do not already exist.
+
+    When dem_folder is supplied, the antenna height is computed as
+    fcc[13] (AMSL, metres) minus the DEM terrain elevation at the site.
+    """
+    cfg = configparser.ConfigParser()
+    cfg.read(conf_path)
+    if 'transmitter' not in cfg:
+        cfg['transmitter'] = {}
+
+    def _val(idx):
+        return fcc[idx].strip() if len(fcc) > idx else ''
+
+    # FCC lon is west longitude (positive = west); negate for WGS-84 east.
+    lon_w_str = _val(12)
+    lat = _val(11)
+    erp = _val(15)
+    tilt_down = _val(20)
+    tilt_heading = _val(21)
+    height_amsl_str = _val(13)
+    channel_str = _val(2)
+
+    lon_e_str = ''
+    lon_e = None
+    if lon_w_str:
+        try:
+            lon_e = -float(lon_w_str)
+            lon_e_str = str(lon_e)
+        except ValueError:
+            pass
+
+    if lon_e_str and lat:
+        cfg['transmitter']['site_lon_lat'] = f'{lon_e_str},{lat}'
+    if erp:
+        cfg['transmitter']['erp_kw'] = erp
+    if tilt_heading:
+        cfg['transmitter']['antenna_tilt_heading_deg'] = tilt_heading
+    if tilt_down:
+        cfg['transmitter']['antenna_tilt_down_deg'] = tilt_down
+
+    # Antenna height AGL = AMSL height – terrain elevation at site.
+    if height_amsl_str and dem_folder and lon_e is not None and lat:
+        try:
+            height_amsl = float(height_amsl_str)
+            terrain_m = _get_site_elevation_m(
+                lon_e, float(lat), dem_folder,
+            )
+            if terrain_m is not None:
+                agl = round(height_amsl - terrain_m, 1)
+                cfg['transmitter']['antenna_height_agl_m'] = str(agl)
+        except ValueError:
+            pass
+
+    # Frequency from channel number: list is indexed from channel 2 onward.
+    if channel_str:
+        try:
+            ch_num = int(channel_str)
+            ch_idx = ch_num - 2
+            if 0 <= ch_idx < len(_CHANNEL_FREQ_MHZ):
+                freq_ghz = _CHANNEL_FREQ_MHZ[ch_idx] / 1000
+                cfg['transmitter']['frequency_ghz'] = str(freq_ghz)
+        except ValueError:
+            pass
+
+    cfg['transmitter']['azimuth_pattern'] = DEFAULT_AZ_PATTERN
+
+    # Elevation pattern — use default unless CSV contains embedded patterns
+    # (embedded $pattern handling is not yet implemented; defaults always apply).
+    service_str = _val(1)
+    ebt_str = _val(19)
+    el_pat, el_warn = _default_elevation_pattern(service_str, channel_str)
+    if el_warn:
+        print(el_warn)
+    if el_pat:
+        study_folder = Path(conf_path).parent
+        el_pat = _apply_beam_tilt(el_pat, study_folder, ebt_str)
+        cfg['transmitter']['elevation_pattern'] = el_pat
+
+    with open(conf_path, 'w', encoding='utf-8') as fh:
+        cfg.write(fh)
 
 
 def study_folder_name(callsign, file_num):

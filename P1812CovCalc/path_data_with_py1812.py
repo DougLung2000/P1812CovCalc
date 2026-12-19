@@ -644,11 +644,21 @@ if __name__ == "__main__":
             df_study = pd.read_csv(study_file)
             _verbose = len(df_study) == 1
 
+            # Pattern paths: transmitter.conf takes precedence; relative paths
+            # are resolved against the study folder.
+            def _resolve_pattern(key):
+                val = (
+                    _cfg['transmitter'].get(key)
+                    or _cfg['paths'].get(key, '')
+                )
+                p = Path(val)
+                return str(study_folder / p) if not p.is_absolute() else val
+
             _az_data = load_pattern_csv(
-                _cfg['paths']['azimuth_pattern'], verbose=_verbose
+                _resolve_pattern('azimuth_pattern'), verbose=_verbose
             )
             _el_data = load_pattern_csv(
-                _cfg['paths']['elevation_pattern'], verbose=_verbose
+                _resolve_pattern('elevation_pattern'), verbose=_verbose
             )
 
             _missing_tiles: list = []
@@ -2031,11 +2041,13 @@ if __name__ == "__main__":
             """Open an FCC facility CSV, validate its format, report result."""
             try:
                 from P1812CovCalc.fcc_facility import (
+                    apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
                     study_folder_name,
                 )
             except ImportError:
                 from fcc_facility import (
+                    apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
                     study_folder_name,
                 )
@@ -2112,6 +2124,59 @@ if __name__ == "__main__":
                     return
                 (_new_folder / 'input').mkdir()
                 (_new_folder / 'output').mkdir()
+
+                # Write transmitter.conf template then overwrite with FCC data.
+                _tmpl = _new_folder / 'transmitter.conf'
+                _tmpl.write_text(
+                    '[transmitter]\n'
+                    '# Transmitter site location: longitude,latitude'
+                    ' (decimal degrees, WGS-84)\n'
+                    'site_lon_lat = -118.0000,34.0000\n'
+                    '\n'
+                    '# Carrier frequency in GHz\n'
+                    'frequency_ghz = 0.698\n'
+                    '\n'
+                    '# Effective radiated power in kilowatts\n'
+                    'erp_kw = 1000.0\n'
+                    '\n'
+                    '# Transmitter antenna height above ground level'
+                    ' in metres\n'
+                    'antenna_height_agl_m = 100.0\n'
+                    '\n'
+                    '# Antenna tilt heading (degrees true; 0 = North)\n'
+                    'antenna_tilt_heading_deg = 0.0\n'
+                    '\n'
+                    '# Antenna mechanical tilt downward from horizontal'
+                    ' (degrees)\n'
+                    'antenna_tilt_down_deg = 0.0\n'
+                    '\n'
+                    '# Polarisation: 1 = horizontal, 2 = vertical\n'
+                    'polarisation = 1\n'
+                    '\n'
+                    '# P.1812 time percentage (1-50)\n'
+                    'time_percentage = 50\n'
+                    '\n'
+                    '# P.1812 climatic zone (1-6; 4 = temperate)\n'
+                    'climatic_zone = 4\n'
+                    '\n'
+                    '# Location percentage\n'
+                    'location_percentage = 50\n'
+                    '\n'
+                    '# Location variability standard deviation (dB)\n'
+                    'location_variability_db = 5.5\n'
+                    '\n'
+                    '# Terrain profile sample interval in metres\n'
+                    'path_interval_m = 100\n'
+                    '\n'
+                    '# Disable clutter heights: yes or no\n'
+                    'run_without_clutter = no\n'
+                    '\n'
+                    '# Write a GeoPackage output file: yes or no\n'
+                    'output_gpkg = yes\n',
+                    encoding='utf-8',
+                )
+                apply_fcc_to_transmitter_conf(_fcc, _tmpl, dem_folder=tif_dir)
+
                 _status.set(
                     f'Study folder created:\n{_new_folder}'
                 )
