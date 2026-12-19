@@ -1319,7 +1319,11 @@ if __name__ == "__main__":
                 self._populate()
 
         def _on_ok(self):
-            self.result = str(self._current)
+            _sel = self._tree.selection()
+            if _sel:
+                self.result = str(Path(_sel[0]))
+            else:
+                self.result = str(self._current)
             self.destroy()
 
     class StudyApp:
