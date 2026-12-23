@@ -514,7 +514,7 @@ if __name__ == "__main__":
         from generate_receive_locations import (
             write_receive_locations,
         )
-        from tilted_antenna import get_tilted_field_cubic, load_pattern_csv
+        from tilted_antenna import get_tilted_field_cubic, load_pattern_csv  # noqa: F401
 
     _RX_REQUIRED = {
         'site_name', 'extra_info', 'longitude', 'latitude', 'rcv_ant_hgt',
@@ -583,11 +583,18 @@ if __name__ == "__main__":
             ) + '\n'
         )
 
-    def _run_calculation(rx_file_path, rx_gen_spacing, pq):
+    def _run_calculation(rx_file_path, rx_gen_spacing, pq, output_name=None):
         """Run the full study; posts progress messages to pq.
 
         Message types: ('status', str), ('progress', pct_str, eta_str),
         ('done', summary_str), ('error', traceback_str).
+
+        If output_name is given it is used as the output file stem
+        (without extension) in place of the default rx_file stem + '_out'.
+
+        If rx_file_path is an existing output CSV (has field_strength_dBuV_m
+        and pattern_azimuth_deg), P.1812 is skipped and the current
+        antenna patterns are re-applied to the stored raw field strengths.
         """
         import traceback as _tb
 
@@ -595,9 +602,157 @@ if __name__ == "__main__":
             _output_dir = study_folder / 'output'
             _output_dir.mkdir(exist_ok=True)
 
-            study_file = _output_dir / (rx_file_path.stem + '_out.csv')
+            _out_stem = (
+                output_name if output_name
+                else rx_file_path.stem + '_out'
+            )
+            study_file = _output_dir / (_out_stem + '.csv')
 
             df_rx = pd.read_csv(rx_file_path)
+
+            _is_reapply = (
+                'pattern_azimuth_deg' in df_rx.columns
+                and 'field_strength_dBuV_m' in df_rx.columns
+            )
+
+            if _is_reapply:
+                try:
+                    from P1812CovCalc.tilted_antenna import (
+                        get_tilted_field_cubic,
+                    )
+                except ImportError:
+                    from tilted_antenna import get_tilted_field_cubic
+
+                def _rp_resolve(key):
+                    val = (
+                        _cfg['transmitter'].get(key)
+                        if 'transmitter' in _cfg else None
+                    ) or _cfg['paths'].get(key, '')
+                    if not val:
+                        return ''
+                    p = Path(val)
+                    return (
+                        str(study_folder / p)
+                        if not p.is_absolute() else val
+                    )
+
+                _az_data = load_pattern_csv(
+                    _rp_resolve('azimuth_pattern'), verbose=False,
+                )
+                _el_path = _rp_resolve('elevation_pattern')
+                if not _el_path and 'transmitter' in _cfg:
+                    try:
+                        from P1812CovCalc.fcc_facility import (
+                            derive_elevation_pattern,
+                        )
+                    except ImportError:
+                        from fcc_facility import derive_elevation_pattern
+                    _svc = _cfg['transmitter'].get('service_type', '')
+                    _ch = _cfg['transmitter'].get('channel', '')
+                    _ebt = _cfg['transmitter'].get('ebt_deg', '0')
+                    if _svc and _ch:
+                        _el_path = derive_elevation_pattern(
+                            _svc, _ch, _ebt, study_folder,
+                        )
+                if not _el_path:
+                    raise ValueError(
+                        'No elevation_pattern configured in transmitter.conf'
+                    )
+                _el_data = load_pattern_csv(_el_path, verbose=False)
+
+                df_study = df_rx.copy()
+                _total = len(df_study)
+                pq.put((
+                    'status',
+                    f'Re-applying pattern to {_total:,} locations…',
+                ))
+                _report_every = max(1, _total // 100)
+                for _ri, (_ridx, _rrow) in enumerate(df_study.iterrows()):
+                    _pat_az = float(_rrow['pattern_azimuth_deg'])
+                    _pat_el = float(_rrow['pattern_elevation_deg'])
+                    _rel = get_tilted_field_cubic(
+                        _pat_az, _pat_el, ant_tilt_heading, ant_tilt,
+                        verbose=False,
+                        az_data=_az_data, el_data=_el_data,
+                    )
+                    _comb = _rel['combined']
+                    _loss = (
+                        20.0 * math.log10(_comb)
+                        if _comb > 0.0 else float('-inf')
+                    )
+                    df_study.at[
+                        _ridx, 'field_strength_with_pattern_dBuV_m'
+                    ] = round(
+                        float(_rrow['field_strength_dBuV_m']) + _loss, 2,
+                    )
+                    if _ri + 1 == _total or (_ri + 1) % _report_every == 0:
+                        _pct = (
+                            f'{100*(_ri+1)/_total:.1f}%'
+                            f'  ({_ri+1:,}/{_total:,})'
+                        )
+                        pq.put(('progress', _pct, ''))
+
+                pq.put(('status', 'Writing output files…'))
+                df_study.to_csv(study_file, index=False)
+                print(f'\nResults written to {study_file.name}')
+                _summary = [
+                    f'Source:    {rx_file_path.name}',
+                    f'Results:   {study_file.name}',
+                ]
+                if output_gpkg:
+                    try:
+                        import geopandas as _gpd_ra
+                        from shapely.geometry import Point as _Pt_ra
+                        _gpkg_ra = study_file.with_suffix('.gpkg')
+                        _gdf_tx_ra = _gpd_ra.GeoDataFrame(
+                            {
+                                'label': [study_folder.name],
+                                'site_lon_lat': [
+                                    _cfg['transmitter']['site_lon_lat']
+                                ],
+                                'frequency_ghz': [f],
+                                'erp_kw': [Ptx],
+                                'antenna_height_agl_m': [htg],
+                            },
+                            geometry=[_Pt_ra(start_point[0], start_point[1])],
+                            crs='EPSG:4326',
+                        )
+                        _gdf_tx_ra.to_file(
+                            _gpkg_ra, layer='transmitter', driver='GPKG',
+                        )
+                        _gpd_ra.GeoDataFrame(
+                            df_study,
+                            geometry=_gpd_ra.points_from_xy(
+                                df_study['longitude'], df_study['latitude'],
+                            ),
+                            crs='EPSG:4326',
+                        ).to_file(
+                            _gpkg_ra,
+                            layer='study_locations',
+                            driver='GPKG',
+                        )
+                        print(f'GeoPackage written to {_gpkg_ra.name}')
+                        _summary.append(f'GeoPackage: {_gpkg_ra.name}')
+                    except ImportError:
+                        print(
+                            'geopandas not installed'
+                            ' — skipping GeoPackage output.'
+                        )
+                _run_dt = datetime.datetime.now().strftime(
+                    '%Y-%m-%d %H:%M:%S'
+                )
+                _txt_ra = study_file.with_suffix('.txt')
+                _txt_ra.write_text(
+                    '\n'.join([
+                        'P1812CovCalc Re-apply Pattern',
+                        f'Run date/time : {_run_dt}',
+                        f'source_csv    = {rx_file_path}',
+                        f'output_csv    = {study_file.name}',
+                    ]) + '\n'
+                )
+                _summary.append(f'Settings:   {_txt_ra.name}')
+                pq.put(('done', '\n'.join(_summary)))
+                return
             _study_existed = study_file.exists()
             _needs_rebuild = not _study_existed
             if not _needs_rebuild:
@@ -1432,6 +1587,7 @@ if __name__ == "__main__":
             self.root.resizable(False, False)
             self.rx_file = None
             self.rx_gen_spacing = None
+            self.rx_output_name = None
             self._pq: queue.Queue = queue.Queue()
             self._calc_thread = None
             self._build_menu()
@@ -1562,10 +1718,6 @@ if __name__ == "__main__":
                 command=self.root.destroy,
             ).pack(side='left', padx=8)
             tk.Button(
-                _bf, text='Re-apply Pattern', width=16,
-                command=self._on_reapply_pattern,
-            ).pack(side='left', padx=8)
-            tk.Button(
                 _bf, text='New Study', width=12,
                 command=self._on_new_study,
             ).pack(side='left', padx=8)
@@ -1640,6 +1792,7 @@ if __name__ == "__main__":
             _reload_transmitter_conf(folder)
             self.rx_file = None
             self.rx_gen_spacing = None
+            self.rx_output_name = None
             (folder / 'input').mkdir(parents=True, exist_ok=True)
             (folder / 'output').mkdir(parents=True, exist_ok=True)
             print(f'Study folder: {study_folder.name}')
@@ -1866,41 +2019,46 @@ if __name__ == "__main__":
 
         def _on_change_locations(self):
             _input_dir = study_folder / 'input'
+            _output_dir = study_folder / 'output'
             _input_dir.mkdir(exist_ok=True)
+            _output_dir.mkdir(exist_ok=True)
 
             _choice = [None]
             _done = tk.BooleanVar(self.root, value=False)
             _dlg = tk.Toplevel(self.root)
-            _dlg.title('Receive Locations')
+            _dlg.title('Study Locations')
             _dlg.resizable(False, False)
             _dlg.transient(self.root)
 
             tk.Label(
-                _dlg, text='Select receive locations file:',
+                _dlg, text='Select receive locations or output study file:',
             ).grid(
-                row=0, column=0, columnspan=3, padx=16, pady=(14, 10),
+                row=0, column=0, columnspan=3, padx=16, pady=(14, 6),
             )
-            _bf = tk.Frame(_dlg)
-            _bf.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 14))
+            _bf1 = tk.Frame(_dlg)
+            _bf1.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 4))
+            _bf2 = tk.Frame(_dlg)
+            _bf2.grid(row=2, column=0, columnspan=3, padx=16, pady=(0, 14))
 
             def _do(c):
                 _choice[0] = c
                 _done.set(True)
 
-            def _do_settings_in_dlg():
-                self._on_settings()
-
             tk.Button(
-                _bf, text='Load existing CSV', width=16,
+                _bf1, text='Load receive locations', width=20,
                 command=lambda: _do('load'),
             ).pack(side='left', padx=4)
             tk.Button(
-                _bf, text='Generate new', width=14,
+                _bf1, text='Load output study', width=18,
+                command=lambda: _do('load_output'),
+            ).pack(side='left', padx=4)
+            tk.Button(
+                _bf2, text='Generate new', width=16,
                 command=lambda: _do('generate'),
             ).pack(side='left', padx=4)
             tk.Button(
-                _bf, text='Settings', width=10,
-                command=_do_settings_in_dlg,
+                _bf2, text='Settings', width=12,
+                command=self._on_settings,
             ).pack(side='left', padx=4)
 
             _dlg.protocol('WM_DELETE_WINDOW', lambda: _done.set(True))
@@ -1928,6 +2086,7 @@ if __name__ == "__main__":
                     if _validate_rx_csv(_picked):
                         self.rx_file = Path(_picked)
                         self.rx_gen_spacing = None
+                        self.rx_output_name = None
                         break
                     messagebox.showerror(
                         'Invalid file',
@@ -1936,6 +2095,49 @@ if __name__ == "__main__":
                         'Please choose another file.',
                         parent=self.root,
                     )
+            elif _choice[0] == 'load_output':
+                _out_req = _RX_REQUIRED | {
+                    'field_strength_dBuV_m', 'pattern_azimuth_deg',
+                    'pattern_elevation_deg',
+                }
+                while True:
+                    _fp = _FilePicker(
+                        self.root,
+                        title='Select output study CSV',
+                        initialdir=str(_output_dir),
+                        filetypes=[('CSV files', '*.csv')],
+                    )
+                    self.root.wait_window(_fp)
+                    _picked = _fp.result
+                    if not _picked:
+                        return
+                    _hdr = pd.read_csv(_picked, nrows=0).columns.tolist()
+                    _missing = _out_req - set(_hdr)
+                    if not _missing:
+                        break
+                    messagebox.showerror(
+                        'Invalid output file',
+                        f'The selected file is missing required columns:\n'
+                        f'{", ".join(sorted(_missing))}\n\n'
+                        'Please choose a valid output study CSV.',
+                        parent=self.root,
+                    )
+                _default_name = Path(_picked).stem + '_reapply'
+                _new_name = simpledialog.askstring(
+                    'Output filename',
+                    'Filename stem for the new output CSV\n'
+                    '(saved in the output folder):',
+                    initialvalue=_default_name,
+                    parent=self.root,
+                )
+                if not _new_name:
+                    return
+                _new_name = _new_name.strip()
+                if _new_name.lower().endswith('.csv'):
+                    _new_name = _new_name[:-4]
+                self.rx_file = Path(_picked)
+                self.rx_gen_spacing = None
+                self.rx_output_name = _new_name
             else:
                 _fname_in = simpledialog.askstring(
                     'Output filename',
@@ -2003,6 +2205,7 @@ if __name__ == "__main__":
                 )
                 self.rx_file = _out_path
                 self.rx_gen_spacing = _spacing
+                self.rx_output_name = None
 
             self._update_info()
 
@@ -2114,6 +2317,7 @@ if __name__ == "__main__":
         def _calc_thread_fn(self):
             _run_calculation(
                 self.rx_file, self.rx_gen_spacing, self._pq,
+                output_name=self.rx_output_name,
             )
 
         def _poll_progress(self):
@@ -2143,168 +2347,9 @@ if __name__ == "__main__":
         def _on_new_study(self):
             self.rx_file = None
             self.rx_gen_spacing = None
+            self.rx_output_name = None
             self._show_setup()
             self.root.after(100, self._on_change_folder)
-
-        def _on_reapply_pattern(self):
-            """Re-apply the current antenna pattern to an existing result CSV."""
-            if not self.rx_file or not study_folder:
-                messagebox.showerror(
-                    'No Study', 'No study loaded.', parent=self.root,
-                )
-                return
-            _out_file = (
-                study_folder / 'output'
-                / (self.rx_file.stem + '_out.csv')
-            )
-            if not _out_file.exists():
-                messagebox.showerror(
-                    'No Output File',
-                    f'Output file not found:\n{_out_file.name}\n\n'
-                    'Run a full calculation first.',
-                    parent=self.root,
-                )
-                return
-            import pandas as _pd_check
-            _cols = _pd_check.read_csv(_out_file, nrows=0).columns.tolist()
-            if 'pattern_azimuth_deg' not in _cols:
-                messagebox.showerror(
-                    'Missing Column',
-                    'The output file does not have a pattern_azimuth_deg'
-                    ' column.\n\nRun a full calculation first to generate'
-                    ' a compatible output file.',
-                    parent=self.root,
-                )
-                return
-            _reload_transmitter_conf(study_folder)
-            self._show_calc()
-            self._pq = queue.Queue()
-            self._calc_thread = threading.Thread(
-                target=self._reapply_thread_fn,
-                args=(_out_file,),
-                daemon=True,
-            )
-            self._calc_thread.start()
-            self.root.after(200, self._poll_progress)
-
-        def _reapply_thread_fn(self, out_file):
-            """Re-apply pattern to existing output CSV; posts to self._pq."""
-            import traceback as _tb
-
-            try:
-                from P1812CovCalc.tilted_antenna import (
-                    get_tilted_field_cubic,
-                )
-            except ImportError:
-                from tilted_antenna import get_tilted_field_cubic
-
-            try:
-                self._pq.put(('status', 'Loading output file…'))
-                import pandas as _pd_ra
-                df = _pd_ra.read_csv(out_file)
-
-                def _resolve_pattern(key):
-                    val = (
-                        _cfg['transmitter'].get(key)
-                        if 'transmitter' in _cfg else None
-                    ) or _cfg['paths'].get(key, '')
-                    if not val:
-                        return ''
-                    p = Path(val)
-                    return (
-                        str(study_folder / p)
-                        if not p.is_absolute() else val
-                    )
-
-                _az_data = load_pattern_csv(
-                    _resolve_pattern('azimuth_pattern'), verbose=False,
-                )
-                _el_data = load_pattern_csv(
-                    _resolve_pattern('elevation_pattern'), verbose=False,
-                )
-
-                _total = len(df)
-                self._pq.put((
-                    'status',
-                    f'Re-applying pattern to {_total:,} locations…',
-                ))
-                _report_every = max(1, _total // 100)
-
-                for i, row in enumerate(df.itertuples(index=True)):
-                    pat_az = float(row.pattern_azimuth_deg)
-                    pat_el = float(row.pattern_elevation_deg)
-                    rel = get_tilted_field_cubic(
-                        pat_az, pat_el,
-                        ant_tilt_heading, ant_tilt,
-                        verbose=False,
-                        az_data=_az_data, el_data=_el_data,
-                    )
-                    combined = rel['combined']
-                    loss = (
-                        20.0 * math.log10(combined)
-                        if combined > 0.0 else float('-inf')
-                    )
-                    df.at[row.Index, 'field_strength_with_pattern_dBuV_m'] = (
-                        round(float(row.field_strength_dBuV_m) + loss, 2)
-                    )
-                    if (i + 1) % _report_every == 0 or i + 1 == _total:
-                        _pct = f'{100*(i+1)/_total:.1f}%  ({i+1:,}/{_total:,})'
-                        self._pq.put(('progress', _pct, ''))
-
-                self._pq.put(('status', 'Writing output files…'))
-                df.to_csv(out_file, index=False)
-                print(f'\nResults written to {out_file.name}')
-                _summary = [f'Results:   {out_file.name}']
-
-                if output_gpkg:
-                    try:
-                        import geopandas as _gpd
-                        from shapely.geometry import Point as _Point
-
-                        _gpkg_file = out_file.with_suffix('.gpkg')
-                        _gdf_tx = _gpd.GeoDataFrame(
-                            {
-                                'label': [study_folder.name],
-                                'site_lon_lat': [
-                                    _cfg['transmitter']['site_lon_lat']
-                                ],
-                                'frequency_ghz': [f],
-                                'erp_kw': [Ptx],
-                                'antenna_height_agl_m': [htg],
-                            },
-                            geometry=[
-                                _Point(start_point[0], start_point[1])
-                            ],
-                            crs='EPSG:4326',
-                        )
-                        _gdf_tx.to_file(
-                            _gpkg_file, layer='transmitter',
-                            driver='GPKG',
-                        )
-                        _gdf_study = _gpd.GeoDataFrame(
-                            df,
-                            geometry=_gpd.points_from_xy(
-                                df['longitude'], df['latitude'],
-                            ),
-                            crs='EPSG:4326',
-                        )
-                        _gdf_study.to_file(
-                            _gpkg_file,
-                            layer='study_locations',
-                            driver='GPKG',
-                        )
-                        print(f'GeoPackage written to {_gpkg_file.name}')
-                        _summary.append(f'GeoPackage: {_gpkg_file.name}')
-                    except ImportError:
-                        print(
-                            'geopandas not installed'
-                            ' — skipping GeoPackage output.'
-                        )
-
-                self._pq.put(('done', '\n'.join(_summary)))
-
-            except Exception:  # noqa: BLE001
-                self._pq.put(('error', _tb.format_exc()))
 
         # --- Menu callbacks ---
 
