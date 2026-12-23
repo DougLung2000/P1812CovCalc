@@ -36,6 +36,8 @@ LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 
 _transmitter_conf_ok = False
+interval = 100
+no_clutter = False
 _cfg.read(study_folder / 'transmitter.conf')
 _transmitter_conf_ok = 'transmitter' in _cfg
 if _transmitter_conf_ok:
@@ -649,8 +651,8 @@ if __name__ == "__main__":
             def _resolve_pattern(key):
                 val = (
                     _cfg['transmitter'].get(key)
-                    or _cfg['paths'].get(key, '')
-                )
+                    if 'transmitter' in _cfg else None
+                ) or _cfg['paths'].get(key, '')
                 p = Path(val)
                 return str(study_folder / p) if not p.is_absolute() else val
 
@@ -1135,6 +1137,12 @@ if __name__ == "__main__":
 
         def _populate(self):
             self._tree.delete(*self._tree.get_children())
+            while not self._current.exists():
+                _parent = self._current.parent
+                if _parent == self._current:
+                    self._current = Path.home()
+                    break
+                self._current = _parent
             self._path_var.set(str(self._current))
             try:
                 _entries = list(self._current.iterdir())
@@ -1287,6 +1295,12 @@ if __name__ == "__main__":
 
         def _populate(self):
             self._tree.delete(*self._tree.get_children())
+            while not self._current.exists():
+                _parent = self._current.parent
+                if _parent == self._current:
+                    self._current = Path.home()
+                    break
+                self._current = _parent
             self._path_var.set(str(self._current))
             try:
                 _entries = list(self._current.iterdir())
@@ -1908,6 +1922,13 @@ if __name__ == "__main__":
 
         def _on_settings(self):
             """Edit run_without_clutter and path_interval_m."""
+            if not _transmitter_conf_ok:
+                messagebox.showwarning(
+                    'No study loaded',
+                    'Open a study folder before changing settings.',
+                    parent=self.root,
+                )
+                return
             _conf_path = study_folder / 'transmitter.conf'
             _orig_clutter = (
                 _cfg['transmitter'].get('run_without_clutter', 'no').strip()
