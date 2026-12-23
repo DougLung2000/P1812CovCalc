@@ -221,6 +221,20 @@ def _apply_beam_tilt(src_path, study_folder, ebt_str):
     return str(out_path)
 
 
+def derive_elevation_pattern(service_type, channel_str, ebt_str, study_folder):
+    """Return path to the appropriate elevation pattern, creating it if needed.
+
+    Applies beam tilt and saves the tilted pattern to study_folder when EBT
+    is non-zero.  Returns None if the service type is unsupported (DTS).
+    """
+    path, warning = _default_elevation_pattern(service_type, channel_str)
+    if warning:
+        print(warning)
+    if path is None:
+        return None
+    return _apply_beam_tilt(path, study_folder, ebt_str)
+
+
 def apply_fcc_to_transmitter_conf(
     fcc, conf_path, dem_folder=None, azimuth_pattern=None,
 ):
@@ -296,10 +310,16 @@ def apply_fcc_to_transmitter_conf(
         azimuth_pattern if azimuth_pattern else DEFAULT_AZ_PATTERN
     )
 
-    # Elevation pattern — use default unless CSV contains embedded patterns
-    # (embedded $pattern handling is not yet implemented; defaults always apply).
+    # Store FCC metadata so elevation pattern can be derived later if needed.
     service_str = _val(1)
     ebt_str = _val(19)
+    if service_str:
+        cfg['transmitter']['service_type'] = service_str
+    if channel_str:
+        cfg['transmitter']['channel'] = channel_str
+    cfg['transmitter']['ebt_deg'] = ebt_str if ebt_str else '0'
+
+    # Elevation pattern — use default unless CSV contains embedded patterns.
     el_pat, el_warn = _default_elevation_pattern(service_str, channel_str)
     if el_warn:
         print(el_warn)

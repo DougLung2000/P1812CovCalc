@@ -38,6 +38,7 @@ Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 _transmitter_conf_ok = False
 interval = 100
 no_clutter = False
+output_gpkg = False
 _cfg.read(study_folder / 'transmitter.conf')
 _transmitter_conf_ok = 'transmitter' in _cfg
 if _transmitter_conf_ok:
@@ -653,15 +654,39 @@ if __name__ == "__main__":
                     _cfg['transmitter'].get(key)
                     if 'transmitter' in _cfg else None
                 ) or _cfg['paths'].get(key, '')
+                if not val:
+                    return ''
                 p = Path(val)
                 return str(study_folder / p) if not p.is_absolute() else val
 
             _az_data = load_pattern_csv(
                 _resolve_pattern('azimuth_pattern'), verbose=_verbose
             )
-            _el_data = load_pattern_csv(
-                _resolve_pattern('elevation_pattern'), verbose=_verbose
-            )
+            _el_path = _resolve_pattern('elevation_pattern')
+            if not _el_path and 'transmitter' in _cfg:
+                try:
+                    from P1812CovCalc.fcc_facility import (
+                        derive_elevation_pattern,
+                    )
+                except ImportError:
+                    from fcc_facility import derive_elevation_pattern
+                _svc = _cfg['transmitter'].get('service_type', '')
+                _ch = _cfg['transmitter'].get('channel', '')
+                _ebt = _cfg['transmitter'].get('ebt_deg', '0')
+                if _svc and _ch:
+                    _el_path = derive_elevation_pattern(
+                        _svc, _ch, _ebt, study_folder,
+                    )
+                    if _el_path:
+                        _cfg['transmitter']['elevation_pattern'] = _el_path
+                        _conf_path = study_folder / 'transmitter.conf'
+                        with open(_conf_path, 'w', encoding='utf-8') as _f:
+                            _cfg.write(_f)
+            if not _el_path:
+                raise ValueError(
+                    'No elevation_pattern configured in transmitter.conf'
+                )
+            _el_data = load_pattern_csv(_el_path, verbose=_verbose)
 
             _missing_tiles: list = []
 
@@ -1551,6 +1576,17 @@ if __name__ == "__main__":
 
         # --- Button callbacks ---
 
+        def _activate_folder(self, folder):
+            """Load folder as the active study and refresh the UI."""
+            _save_study_folder_to_conf(folder)
+            _reload_transmitter_conf(folder)
+            self.rx_file = None
+            self.rx_gen_spacing = None
+            (folder / 'input').mkdir(parents=True, exist_ok=True)
+            (folder / 'output').mkdir(parents=True, exist_ok=True)
+            print(f'Study folder: {study_folder.name}')
+            self._update_info()
+
         def _on_change_folder(self):
             _initial = str(study_folder) if study_folder else str(Path.home())
             while True:
@@ -1581,16 +1617,8 @@ if __name__ == "__main__":
                     _initial = str(Path(_sel).parent)
                     continue
                 if _found != Path(str(study_folder).rstrip('/')):
-                    _save_study_folder_to_conf(_found)
-                    _reload_transmitter_conf(_found)
-                    self.rx_file = None
-                    self.rx_gen_spacing = None
-                    print(f'Study folder: {study_folder.name}')
+                    self._activate_folder(_found)
                 break
-            _input_dir = study_folder / 'input'
-            _input_dir.mkdir(parents=True, exist_ok=True)
-            (study_folder / 'output').mkdir(parents=True, exist_ok=True)
-            self._update_info()
 
         def _on_new_folder(self):
             """Create a new study folder with a transmitter.conf template."""
@@ -2215,10 +2243,8 @@ if __name__ == "__main__":
                     azimuth_pattern=_az_pat,
                 )
 
-                _status.set(
-                    f'Study folder created:\n{_new_folder}'
-                )
-                _create_btn.config(state='disabled')
+                self._activate_folder(_new_folder)
+                _dlg.destroy()
 
             tk.Button(
                 _btn_frame, text='Browse…', width=12, command=_browse,
