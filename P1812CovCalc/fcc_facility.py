@@ -135,7 +135,7 @@ def _get_site_elevation_m(lon, lat, dem_folder):
     tile_lat = math.ceil(lat)
     tile_lon = math.ceil(-lon)
     pattern = str(
-        Path(dem_folder) / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif'
+        Path(dem_folder) / f'USGS_1_n{tile_lat}w{tile_lon:03d}*.tif'
     )
     matches = glob.glob(pattern)
     if not matches:

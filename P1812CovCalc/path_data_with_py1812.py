@@ -89,7 +89,7 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
             math.ceil(-max(lons)), math.ceil(-min(lons)) + 1
         ):
             pattern = str(
-                tif_dir / f'USGS_1_n{tile_lat}w{tile_lon:03d}_*.tif'
+                tif_dir / f'USGS_1_n{tile_lat}w{tile_lon:03d}*.tif'
             )
             matches = glob.glob(pattern)
             if not matches:
@@ -533,9 +533,11 @@ if __name__ == "__main__":
         global study_folder, start_point, interval, climatic_zone
         global f, htg, pol, pL, sigmaL, Ptx
         global ant_tilt_heading, ant_tilt, p, no_clutter, output_gpkg
+        global _transmitter_conf_ok
         study_folder = folder
         _cfg.read(folder / 'transmitter.conf')
         if 'transmitter' not in _cfg:
+            _transmitter_conf_ok = False
             return False
         _sl = _cfg['transmitter']['site_lon_lat'].split(',')
         start_point = (float(_sl[0]), float(_sl[1]))
@@ -562,6 +564,7 @@ if __name__ == "__main__":
             _cfg['transmitter']
             .get('output_gpkg', 'no').strip().lower() == 'yes'
         )
+        _transmitter_conf_ok = True
         return True
 
     def _save_study_folder_to_conf(folder):
@@ -689,6 +692,50 @@ if __name__ == "__main__":
             _el_data = load_pattern_csv(_el_path, verbose=_verbose)
 
             _missing_tiles: list = []
+
+            # Check for missing DEM tiles and download them if available.
+            try:
+                from P1812CovCalc.usgs_dem_download import (
+                    download_tiles,
+                    find_missing_tile_ids,
+                    is_valid_tile,
+                )
+            except ImportError:
+                from usgs_dem_download import (
+                    download_tiles,
+                    find_missing_tile_ids,
+                    is_valid_tile,
+                )
+            _locs_lonlat = [
+                (float(r.longitude), float(r.latitude))
+                for r in df_study.itertuples(index=False)
+            ]
+            _need = find_missing_tile_ids(tif_dir, start_point, _locs_lonlat)
+            _downloadable = sorted(t for t in _need if is_valid_tile(t))
+            if _downloadable:
+                _n_dl = len(_downloadable)
+                pq.put((
+                    'status',
+                    f'Downloading {_n_dl} missing DEM tile(s)...',
+                ))
+                print(
+                    f'Downloading {_n_dl} missing DEM tile(s): '
+                    + ', '.join(_downloadable),
+                    flush=True,
+                )
+
+                def _dl_progress(tile_id, idx, total):
+                    pq.put((
+                        'status',
+                        (f'Downloading DEM tile {idx + 1}/{total}:'
+                         f' {tile_id}'),
+                    ))
+                    print(
+                        f'  [{idx + 1}/{total}] {tile_id}',
+                        flush=True,
+                    )
+
+                download_tiles(_downloadable, tif_dir, _dl_progress)
 
             # Scan all locations for unique DEM tile sets
             _scan_tile_combos: set = set()
