@@ -2047,12 +2047,14 @@ if __name__ == "__main__":
                 from P1812CovCalc.fcc_facility import (
                     apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
+                    extract_azimuth_pattern,
                     study_folder_name,
                 )
             except ImportError:
                 from fcc_facility import (
                     apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
+                    extract_azimuth_pattern,
                     study_folder_name,
                 )
 
@@ -2071,7 +2073,8 @@ if __name__ == "__main__":
             _btn_frame = tk.Frame(_dlg)
             _btn_frame.pack(padx=16, pady=(4, 12))
 
-            _fcc_data = [None]  # holds the loaded row
+            _fcc_data = [None]   # holds the loaded row
+            _csv_path = [None]  # holds the path to the loaded CSV file
 
             _create_btn = tk.Button(
                 _btn_frame, text='Create Study Folder…',
@@ -2092,6 +2095,7 @@ if __name__ == "__main__":
                 _ok, _msg, _fcc = check_fcc_facility_csv(Path(_raw))
                 _status.set(_msg)
                 _fcc_data[0] = _fcc if _ok and _fcc else None
+                _csv_path[0] = _raw if (_ok and _fcc) else None
                 _create_btn.config(
                     state='normal' if _fcc_data[0] else 'disabled',
                 )
@@ -2179,7 +2183,16 @@ if __name__ == "__main__":
                     'output_gpkg = yes\n',
                     encoding='utf-8',
                 )
-                apply_fcc_to_transmitter_conf(_fcc, _tmpl, dem_folder=tif_dir)
+                _az_pat = None
+                if _csv_path[0]:
+                    _az_pat = extract_azimuth_pattern(
+                        _csv_path[0], _new_folder,
+                    )
+                apply_fcc_to_transmitter_conf(
+                    _fcc, _tmpl,
+                    dem_folder=tif_dir,
+                    azimuth_pattern=_az_pat,
+                )
 
                 _status.set(
                     f'Study folder created:\n{_new_folder}'

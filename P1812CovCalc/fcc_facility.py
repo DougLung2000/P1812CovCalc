@@ -18,6 +18,58 @@ _CHANNEL_FREQ_MHZ = [
 ]
 
 
+def extract_azimuth_pattern(csv_path, study_folder):
+    """Extract an azimuth pattern from an FCC facility CSV file, if present.
+
+    Looks for a row between $pattern and $end where the second column is "A".
+    The pattern name comes from the third column.  Values start in the fourth
+    column as semicolon-separated angle;relfield pairs.
+
+    Writes [pattern_name]-AZ.csv to study_folder and returns the full path, or
+    None when no azimuth pattern section is found.
+    """
+    csv_path = Path(csv_path)
+    study_folder = Path(study_folder)
+    in_pattern = False
+
+    try:
+        with open(csv_path, newline='', encoding='utf-8-sig') as fh:
+            for row in csv.reader(fh):
+                if not row:
+                    continue
+                first = row[0].strip()
+                if first == '$pattern':
+                    in_pattern = True
+                    continue
+                if first == '$end':
+                    break
+                if not in_pattern:
+                    continue
+                if len(row) < 4:
+                    continue
+                if row[1].strip().upper() != 'A':
+                    continue
+                pat_name = row[2].strip().replace('/', '-')
+                az_rows = []
+                for cell in row[3:]:
+                    cell = cell.strip()
+                    if not cell:
+                        continue
+                    if ';' in cell:
+                        angle, field = cell.split(';', 1)
+                        az_rows.append([angle.strip(), field.strip()])
+                if not az_rows:
+                    continue
+                out_path = study_folder / f'{pat_name}-AZ.csv'
+                with open(out_path, 'w', newline='', encoding='utf-8') as fh2:
+                    csv.writer(fh2).writerows(az_rows)
+                return str(out_path)
+    except OSError:
+        return None
+
+    return None
+
+
 def check_fcc_facility_csv(path):
     """Validate and load the first data row from an FCC facility CSV export.
 
@@ -169,7 +221,9 @@ def _apply_beam_tilt(src_path, study_folder, ebt_str):
     return str(out_path)
 
 
-def apply_fcc_to_transmitter_conf(fcc, conf_path, dem_folder=None):
+def apply_fcc_to_transmitter_conf(
+    fcc, conf_path, dem_folder=None, azimuth_pattern=None,
+):
     """Overwrite (or add) FCC-sourced keys in an existing transmitter.conf.
 
     Reads the file at conf_path, updates FCC-derived fields in the
@@ -238,7 +292,9 @@ def apply_fcc_to_transmitter_conf(fcc, conf_path, dem_folder=None):
         except ValueError:
             pass
 
-    cfg['transmitter']['azimuth_pattern'] = DEFAULT_AZ_PATTERN
+    cfg['transmitter']['azimuth_pattern'] = (
+        azimuth_pattern if azimuth_pattern else DEFAULT_AZ_PATTERN
+    )
 
     # Elevation pattern — use default unless CSV contains embedded patterns
     # (embedded $pattern handling is not yet implemented; defaults always apply).
