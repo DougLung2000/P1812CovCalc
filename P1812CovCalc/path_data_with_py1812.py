@@ -474,13 +474,14 @@ def _compute_location(args):
 
         return (
             idx,
-            round(Ep, 2), round(Ep_with_pattern, 2), round(pattern_el, 3),
+            round(Ep, 2), round(Ep_with_pattern, 2),
+            round(pattern_el, 3), round(pattern_az, 3),
             recv_elev,
             None,
         )
 
     except (FileNotFoundError, ValueError) as exc:
-        return idx, None, None, None, None, str(exc)
+        return idx, None, None, None, None, None, str(exc)
 
 
 if __name__ == "__main__":
@@ -605,6 +606,7 @@ if __name__ == "__main__":
                     'field_strength_dBuV_m',
                     'field_strength_with_pattern_dBuV_m',
                     'pattern_elevation_deg',
+                    'pattern_azimuth_deg',
                     'receive_elevation_m',
                 }
                 _in_cols = [
@@ -638,6 +640,7 @@ if __name__ == "__main__":
                     'field_strength_dBuV_m',
                     'field_strength_with_pattern_dBuV_m',
                     'pattern_elevation_deg',
+                    'pattern_azimuth_deg',
                     'receive_elevation_m',
                 ):
                     if col not in df_rx.columns:
@@ -879,6 +882,9 @@ if __name__ == "__main__":
                         df_study.at[
                             idx, 'pattern_elevation_deg'
                         ] = round(pattern_el, 3)
+                        df_study.at[
+                            idx, 'pattern_azimuth_deg'
+                        ] = round(pattern_az, 3)
                         df_study.at[idx, 'receive_elevation_m'] = round(
                             float(df_pe['Elevation'].iloc[-1]), 1
                         )
@@ -912,7 +918,7 @@ if __name__ == "__main__":
                     ),
                 ) as executor:
                     for (
-                        idx, fs_raw, fs, el, recv_elev, missing
+                        idx, fs_raw, fs, el, az, recv_elev, missing
                     ) in executor.map(
                         _compute_location, _task_args,
                         chunksize=_chunk_size,
@@ -928,6 +934,7 @@ if __name__ == "__main__":
                             idx, 'field_strength_with_pattern_dBuV_m'
                         ] = fs
                         df_study.at[idx, 'pattern_elevation_deg'] = el
+                        df_study.at[idx, 'pattern_azimuth_deg'] = az
                         df_study.at[idx, 'receive_elevation_m'] = recv_elev
                         if (
                             _done_count % _report_every == 0
@@ -1555,6 +1562,10 @@ if __name__ == "__main__":
                 command=self.root.destroy,
             ).pack(side='left', padx=8)
             tk.Button(
+                _bf, text='Re-apply Pattern', width=16,
+                command=self._on_reapply_pattern,
+            ).pack(side='left', padx=8)
+            tk.Button(
                 _bf, text='New Study', width=12,
                 command=self._on_new_study,
             ).pack(side='left', padx=8)
@@ -2134,6 +2145,166 @@ if __name__ == "__main__":
             self.rx_gen_spacing = None
             self._show_setup()
             self.root.after(100, self._on_change_folder)
+
+        def _on_reapply_pattern(self):
+            """Re-apply the current antenna pattern to an existing result CSV."""
+            if not self.rx_file or not study_folder:
+                messagebox.showerror(
+                    'No Study', 'No study loaded.', parent=self.root,
+                )
+                return
+            _out_file = (
+                study_folder / 'output'
+                / (self.rx_file.stem + '_out.csv')
+            )
+            if not _out_file.exists():
+                messagebox.showerror(
+                    'No Output File',
+                    f'Output file not found:\n{_out_file.name}\n\n'
+                    'Run a full calculation first.',
+                    parent=self.root,
+                )
+                return
+            import pandas as _pd_check
+            _cols = _pd_check.read_csv(_out_file, nrows=0).columns.tolist()
+            if 'pattern_azimuth_deg' not in _cols:
+                messagebox.showerror(
+                    'Missing Column',
+                    'The output file does not have a pattern_azimuth_deg'
+                    ' column.\n\nRun a full calculation first to generate'
+                    ' a compatible output file.',
+                    parent=self.root,
+                )
+                return
+            _reload_transmitter_conf(study_folder)
+            self._show_calc()
+            self._pq = queue.Queue()
+            self._calc_thread = threading.Thread(
+                target=self._reapply_thread_fn,
+                args=(_out_file,),
+                daemon=True,
+            )
+            self._calc_thread.start()
+            self.root.after(200, self._poll_progress)
+
+        def _reapply_thread_fn(self, out_file):
+            """Re-apply pattern to existing output CSV; posts to self._pq."""
+            import traceback as _tb
+
+            try:
+                from P1812CovCalc.tilted_antenna import (
+                    get_tilted_field_cubic,
+                )
+            except ImportError:
+                from tilted_antenna import get_tilted_field_cubic
+
+            try:
+                self._pq.put(('status', 'Loading output file…'))
+                import pandas as _pd_ra
+                df = _pd_ra.read_csv(out_file)
+
+                def _resolve_pattern(key):
+                    val = (
+                        _cfg['transmitter'].get(key)
+                        if 'transmitter' in _cfg else None
+                    ) or _cfg['paths'].get(key, '')
+                    if not val:
+                        return ''
+                    p = Path(val)
+                    return (
+                        str(study_folder / p)
+                        if not p.is_absolute() else val
+                    )
+
+                _az_data = load_pattern_csv(
+                    _resolve_pattern('azimuth_pattern'), verbose=False,
+                )
+                _el_data = load_pattern_csv(
+                    _resolve_pattern('elevation_pattern'), verbose=False,
+                )
+
+                _total = len(df)
+                self._pq.put((
+                    'status',
+                    f'Re-applying pattern to {_total:,} locations…',
+                ))
+                _report_every = max(1, _total // 100)
+
+                for i, row in enumerate(df.itertuples(index=True)):
+                    pat_az = float(row.pattern_azimuth_deg)
+                    pat_el = float(row.pattern_elevation_deg)
+                    rel = get_tilted_field_cubic(
+                        pat_az, pat_el,
+                        ant_tilt_heading, ant_tilt,
+                        verbose=False,
+                        az_data=_az_data, el_data=_el_data,
+                    )
+                    combined = rel['combined']
+                    loss = (
+                        20.0 * math.log10(combined)
+                        if combined > 0.0 else float('-inf')
+                    )
+                    df.at[row.Index, 'field_strength_with_pattern_dBuV_m'] = (
+                        round(float(row.field_strength_dBuV_m) + loss, 2)
+                    )
+                    if (i + 1) % _report_every == 0 or i + 1 == _total:
+                        _pct = f'{100*(i+1)/_total:.1f}%  ({i+1:,}/{_total:,})'
+                        self._pq.put(('progress', _pct, ''))
+
+                self._pq.put(('status', 'Writing output files…'))
+                df.to_csv(out_file, index=False)
+                print(f'\nResults written to {out_file.name}')
+                _summary = [f'Results:   {out_file.name}']
+
+                if output_gpkg:
+                    try:
+                        import geopandas as _gpd
+                        from shapely.geometry import Point as _Point
+
+                        _gpkg_file = out_file.with_suffix('.gpkg')
+                        _gdf_tx = _gpd.GeoDataFrame(
+                            {
+                                'label': [study_folder.name],
+                                'site_lon_lat': [
+                                    _cfg['transmitter']['site_lon_lat']
+                                ],
+                                'frequency_ghz': [f],
+                                'erp_kw': [Ptx],
+                                'antenna_height_agl_m': [htg],
+                            },
+                            geometry=[
+                                _Point(start_point[0], start_point[1])
+                            ],
+                            crs='EPSG:4326',
+                        )
+                        _gdf_tx.to_file(
+                            _gpkg_file, layer='transmitter',
+                            driver='GPKG',
+                        )
+                        _gdf_study = _gpd.GeoDataFrame(
+                            df,
+                            geometry=_gpd.points_from_xy(
+                                df['longitude'], df['latitude'],
+                            ),
+                            crs='EPSG:4326',
+                        )
+                        _gdf_study.to_file(
+                            _gpkg_file,
+                            layer='study_locations',
+                            driver='GPKG',
+                        )
+                        print(f'GeoPackage written to {_gpkg_file.name}')
+                        _summary.append(f'GeoPackage: {_gpkg_file.name}')
+                    except ImportError:
+                        print(
+                            'geopandas not installed'
+                            ' — skipping GeoPackage output.'
+                        )
+
+                self._pq.put(('done', '\n'.join(_summary)))
+
+            except Exception:  # noqa: BLE001
+                self._pq.put(('error', _tb.format_exc()))
 
         # --- Menu callbacks ---
 
