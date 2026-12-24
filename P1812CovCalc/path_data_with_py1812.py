@@ -2435,12 +2435,28 @@ if __name__ == "__main__":
                 if not _parent_raw:
                     return
                 _new_folder = Path(_parent_raw) / _fname
+                if _new_folder.exists():
+                    _n = 2
+                    while (Path(_parent_raw) / f'{_fname}_({_n})').exists():
+                        _n += 1
+                    _suggested = f'{_fname}_({_n})'
+                    _edited = simpledialog.askstring(
+                        'Folder exists',
+                        f'"{_fname}" already exists.\n\n'
+                        'Enter a new folder name:',
+                        initialvalue=_suggested,
+                        parent=_dlg,
+                    )
+                    if not _edited or not _edited.strip():
+                        return
+                    _fname = _edited.strip()
+                    _new_folder = Path(_parent_raw) / _fname
                 try:
                     _new_folder.mkdir(parents=True, exist_ok=False)
                 except FileExistsError:
                     messagebox.showerror(
                         'Folder exists',
-                        f'"{_new_folder}" already exists.',
+                        f'"{_new_folder.name}" already exists.',
                         parent=_dlg,
                     )
                     return
