@@ -2360,6 +2360,7 @@ if __name__ == "__main__":
                     apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
                     extract_azimuth_pattern,
+                    extract_elevation_pattern,
                     study_folder_name,
                 )
             except ImportError:
@@ -2367,6 +2368,7 @@ if __name__ == "__main__":
                     apply_fcc_to_transmitter_conf,
                     check_fcc_facility_csv,
                     extract_azimuth_pattern,
+                    extract_elevation_pattern,
                     study_folder_name,
                 )
 
@@ -2496,14 +2498,19 @@ if __name__ == "__main__":
                     encoding='utf-8',
                 )
                 _az_pat = None
+                _el_pat = None
                 if _csv_path[0]:
                     _az_pat = extract_azimuth_pattern(
+                        _csv_path[0], _new_folder,
+                    )
+                    _el_pat = extract_elevation_pattern(
                         _csv_path[0], _new_folder,
                     )
                 apply_fcc_to_transmitter_conf(
                     _fcc, _tmpl,
                     dem_folder=tif_dir,
                     azimuth_pattern=_az_pat,
+                    elevation_pattern=_el_pat,
                 )
 
                 self._activate_folder(_new_folder)

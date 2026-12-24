@@ -70,6 +70,58 @@ def extract_azimuth_pattern(csv_path, study_folder):
     return None
 
 
+def extract_elevation_pattern(csv_path, study_folder):
+    """Extract an elevation pattern from an FCC facility CSV file, if present.
+
+    Looks for a row between $pattern and $end where the second column is "E".
+    The pattern name comes from the third column.  Values start in the fourth
+    column as semicolon-separated angle;relfield pairs.
+
+    Writes [pattern_name]-EL.csv to study_folder and returns the full path, or
+    None when no elevation pattern section is found.
+    """
+    csv_path = Path(csv_path)
+    study_folder = Path(study_folder)
+    in_pattern = False
+
+    try:
+        with open(csv_path, newline='', encoding='utf-8-sig') as fh:
+            for row in csv.reader(fh):
+                if not row:
+                    continue
+                first = row[0].strip()
+                if first == '$pattern':
+                    in_pattern = True
+                    continue
+                if first == '$end':
+                    break
+                if not in_pattern:
+                    continue
+                if len(row) < 4:
+                    continue
+                if row[1].strip().upper() != 'E':
+                    continue
+                pat_name = row[2].strip().replace('/', '-')
+                el_rows = []
+                for cell in row[3:]:
+                    cell = cell.strip()
+                    if not cell:
+                        continue
+                    if ';' in cell:
+                        angle, field = cell.split(';', 1)
+                        el_rows.append([angle.strip(), field.strip()])
+                if not el_rows:
+                    continue
+                out_path = study_folder / f'{pat_name}-EL.csv'
+                with open(out_path, 'w', newline='', encoding='utf-8') as fh2:
+                    csv.writer(fh2).writerows(el_rows)
+                return str(out_path)
+    except OSError:
+        return None
+
+    return None
+
+
 def check_fcc_facility_csv(path):
     """Validate and load the first data row from an FCC facility CSV export.
 
@@ -237,6 +289,7 @@ def derive_elevation_pattern(service_type, channel_str, ebt_str, study_folder):
 
 def apply_fcc_to_transmitter_conf(
     fcc, conf_path, dem_folder=None, azimuth_pattern=None,
+    elevation_pattern=None,
 ):
     """Overwrite (or add) FCC-sourced keys in an existing transmitter.conf.
 
@@ -319,14 +372,18 @@ def apply_fcc_to_transmitter_conf(
         cfg['transmitter']['channel'] = channel_str
     cfg['transmitter']['ebt_deg'] = ebt_str if ebt_str else '0'
 
-    # Elevation pattern — use default unless CSV contains embedded patterns.
-    el_pat, el_warn = _default_elevation_pattern(service_str, channel_str)
-    if el_warn:
-        print(el_warn)
-    if el_pat:
-        study_folder = Path(conf_path).parent
-        el_pat = _apply_beam_tilt(el_pat, study_folder, ebt_str)
-        cfg['transmitter']['elevation_pattern'] = el_pat
+    # Elevation pattern: use extracted CSV pattern if provided, else derive
+    # the OET69 default and apply electrical beam tilt.
+    if elevation_pattern:
+        cfg['transmitter']['elevation_pattern'] = elevation_pattern
+    else:
+        el_pat, el_warn = _default_elevation_pattern(service_str, channel_str)
+        if el_warn:
+            print(el_warn)
+        if el_pat:
+            study_folder = Path(conf_path).parent
+            el_pat = _apply_beam_tilt(el_pat, study_folder, ebt_str)
+            cfg['transmitter']['elevation_pattern'] = el_pat
 
     with open(conf_path, 'w', encoding='utf-8') as fh:
         cfg.write(fh)
