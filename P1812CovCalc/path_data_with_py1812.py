@@ -34,6 +34,7 @@ study_folder = Path(_cfg['paths']['study_folder'])
 tif_dir = _cfg['paths']['tif_dir']
 LU_file = _cfg['paths']['lu_file']
 Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
+Clutter_Loss_Lookup = _cfg['paths'].get('clutter_loss_lookup', '')
 
 _transmitter_conf_ok = False
 interval = 100
@@ -364,6 +365,71 @@ def get_study_nlcd_from_tile_caches(lu_source, dem_tile_paths, verbose=True):
     return merged_file
 
 
+def _load_clutter_loss_table(path):
+    """Parse clutter loss CSV → dict keyed by NLCD code int.
+
+    Returns {nlcd_int: (type_str, clutter_ht_m, [L_low_vhf, L_hi_vhf,
+    L_uhf, L_micro])}.  Returns an empty dict on any error.
+    """
+    table = {}
+    if not path:
+        return table
+    try:
+        with open(path, newline='') as _fh:
+            reader = csv.DictReader(_fh)
+            for row in reader:
+                codes = [
+                    int(c.strip())
+                    for c in row['Land_Use_Codes'].split(';')
+                    if c.strip()
+                ]
+                ht = float(row['Clutter_Height'])
+                losses = [
+                    float(row['Low_VHF_Loss']),
+                    float(row['High_VHF_Loss']),
+                    float(row['UHF_Loss']),
+                    float(row['Microwave_Loss']),
+                ]
+                for code in codes:
+                    table[code] = (row['Type'], ht, losses)
+    except (FileNotFoundError, KeyError, ValueError):
+        pass
+    return table
+
+
+def _rx_clutter_loss_db(nlcd_code, rx_height_m, freq_ghz, loss_table):
+    """Return clutter loss (dB) at the receive location.
+
+    Uses the NLCD code to find the entry in loss_table, selects the
+    frequency band column, then adjusts for receive antenna height:
+      - rx >= clutter_ht + 1 m  → loss = 0
+      - clutter_ht/2 < rx < clutter_ht + 1  → loss = table_loss - 2
+      - rx <= clutter_ht / 2  → loss = table_loss (full)
+    """
+    if nlcd_code is None or not loss_table:
+        return 0.0
+    entry = loss_table.get(int(nlcd_code))
+    if entry is None:
+        return 0.0
+    type_str, clutter_ht, losses = entry
+    if type_str == 'Open':
+        return 0.0
+    if freq_ghz <= 0.150:
+        col = 0
+    elif freq_ghz < 0.300:
+        col = 1
+    elif freq_ghz < 1.5:
+        col = 2
+    else:
+        col = 3
+    base_loss = losses[col]
+    if rx_height_m >= clutter_ht + 1.0:
+        return 0.0
+    if rx_height_m > clutter_ht / 2.0:
+        return max(0.0, base_loss - 2.0)
+    return base_loss
+
+
 def clutter_to_height(conversion_file,path_df):
     c2h = {}
     with open(conversion_file, mode="r") as f:
@@ -383,25 +449,32 @@ _worker_nlcd_cache: dict = {}
 _worker_az_data = None
 _worker_el_data = None
 _worker_nlcd_file = None
+_worker_clutter_loss: bool = False
+_worker_cl_loss_table: dict = {}
 
 
-def _worker_init(az_data, el_data, nlcd_file, tif_cache, _no_clutter):
+def _worker_init(
+    az_data, el_data, nlcd_file, tif_cache,
+    _no_clutter, _clutter_loss, _cl_loss_table,
+):
     """Called once per worker process to initialise per-process caches.
 
     tif_cache: pre-loaded DEM raster dict from the main process; workers
     start with tiles already in memory so no per-worker disk reads occur.
-    _no_clutter: passed explicitly so workers always use the value that
-    matches the NLCD file (or None) prepared for this run.
+    _no_clutter / _clutter_loss: passed explicitly so workers always use
+    the values that match the NLCD file (or None) prepared for this run.
     """
     global _worker_az_data, _worker_el_data
     global _worker_tif_cache, _worker_nlcd_cache, _worker_nlcd_file
-    global no_clutter
+    global no_clutter, _worker_clutter_loss, _worker_cl_loss_table
     _worker_az_data = az_data
     _worker_el_data = el_data
     _worker_tif_cache = tif_cache
     _worker_nlcd_cache = {}
     _worker_nlcd_file = nlcd_file
     no_clutter = _no_clutter
+    _worker_clutter_loss = _clutter_loss
+    _worker_cl_loss_table = _cl_loss_table
 
 
 def _compute_location(args):
@@ -475,12 +548,26 @@ def _compute_location(args):
         pattern_loss_db = (
             20.0 * math.log10(combined) if combined > 0.0 else float('-inf')
         )
-        Ep_with_pattern = Ep + pattern_loss_db
+
+        # Apply receive-location clutter loss to raw field strength.
+        _cl_db = 0.0
+        if _worker_clutter_loss and _worker_nlcd_file is not None:
+            _rx_pt = df_pe.iloc[[-1]].copy()
+            _rx_pt = get_land_use(
+                _worker_nlcd_file, _rx_pt,
+                nlcd_data_cache=_worker_nlcd_cache,
+            )
+            _rx_nlcd = _rx_pt['Land_Use'].iloc[0]
+            _cl_db = _rx_clutter_loss_db(
+                _rx_nlcd, rcv_ant_hgt, f, _worker_cl_loss_table,
+            )
+        Ep_cl = Ep - _cl_db
+        Ep_with_pattern = Ep_cl + pattern_loss_db
         recv_elev = round(float(df_pe['Elevation'].iloc[-1]), 1)
 
         return (
             idx,
-            round(Ep, 2), round(Ep_with_pattern, 2),
+            round(Ep_cl, 2), round(Ep_with_pattern, 2),
             round(pattern_el, 3), round(pattern_az, 3),
             recv_elev,
             None,
@@ -921,7 +1008,7 @@ if __name__ == "__main__":
                 except FileNotFoundError:
                     pass
 
-            if no_clutter:
+            if no_clutter and not clutter_loss:
                 _study_nlcd_file = None
                 pq.put((
                     'status', 'Clutter disabled — NLCD will not be loaded.',
@@ -960,6 +1047,11 @@ if __name__ == "__main__":
                     finally:
                         for _ds in _dss:
                             _ds.close()
+
+            _cl_loss_table = (
+                _load_clutter_loss_table(Clutter_Loss_Lookup)
+                if clutter_loss else {}
+            )
 
             if _verbose:
                 # Single location: sequential
@@ -1038,12 +1130,26 @@ if __name__ == "__main__":
                             20.0 * math.log10(combined)
                             if combined > 0.0 else float('-inf')
                         )
+
+                        # Receive-location clutter loss applied to Ep.
+                        _cl_db = 0.0
+                        if clutter_loss and _study_nlcd_file is not None:
+                            _rx_pt = df_pe.iloc[[-1]].copy()
+                            _rx_pt = get_land_use(
+                                _study_nlcd_file, _rx_pt,
+                                nlcd_data_cache=_nlcd_data_cache,
+                            )
+                            _rx_nlcd = _rx_pt['Land_Use'].iloc[0]
+                            _cl_db = _rx_clutter_loss_db(
+                                _rx_nlcd, hrg, f, _cl_loss_table,
+                            )
+                        Ep_cl = Ep - _cl_db
                         df_study.at[idx, 'field_strength_dBuV_m'] = round(
-                            Ep, 2
+                            Ep_cl, 2
                         )
                         df_study.at[
                             idx, 'field_strength_with_pattern_dBuV_m'
-                        ] = round(Ep + pattern_loss_db, 2)
+                        ] = round(Ep_cl + pattern_loss_db, 2)
                         df_study.at[
                             idx, 'pattern_elevation_deg'
                         ] = round(pattern_el, 3)
@@ -1080,6 +1186,7 @@ if __name__ == "__main__":
                     initargs=(
                         _az_data, _el_data, _study_nlcd_file,
                         _preloaded_tif_cache, no_clutter,
+                        clutter_loss, _cl_loss_table,
                     ),
                 ) as executor:
                     for (
