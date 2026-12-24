@@ -37,7 +37,8 @@ Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
 
 _transmitter_conf_ok = False
 interval = 100
-no_clutter = False
+no_clutter = True
+clutter_loss = False
 output_gpkg = False
 _cfg.read(study_folder / 'transmitter.conf')
 _transmitter_conf_ok = 'transmitter' in _cfg
@@ -61,7 +62,12 @@ if _transmitter_conf_ok:
     p = float(_cfg['transmitter'].get('time_percentage', 50))
     no_clutter = (
         _cfg['transmitter']
-        .get('run_without_clutter', 'no')
+        .get('run_without_clutter', 'yes')
+        .strip().lower() == 'yes'
+    )
+    clutter_loss = (
+        _cfg['transmitter']
+        .get('run_clutter_loss', 'no')
         .strip().lower() == 'yes'
     )
     output_gpkg = (
@@ -533,7 +539,7 @@ if __name__ == "__main__":
         """Reload transmitter.conf from folder; update all transmitter globals."""
         global study_folder, start_point, interval, climatic_zone
         global f, htg, pol, pL, sigmaL, Ptx
-        global ant_tilt_heading, ant_tilt, p, no_clutter, output_gpkg
+        global ant_tilt_heading, ant_tilt, p, no_clutter, clutter_loss, output_gpkg
         global _transmitter_conf_ok
         study_folder = folder
         _cfg.read(folder / 'transmitter.conf')
@@ -559,7 +565,11 @@ if __name__ == "__main__":
         p = float(_cfg['transmitter'].get('time_percentage', 50))
         no_clutter = (
             _cfg['transmitter']
-            .get('run_without_clutter', 'no').strip().lower() == 'yes'
+            .get('run_without_clutter', 'yes').strip().lower() == 'yes'
+        )
+        clutter_loss = (
+            _cfg['transmitter']
+            .get('run_clutter_loss', 'no').strip().lower() == 'yes'
         )
         output_gpkg = (
             _cfg['transmitter']
@@ -1237,6 +1247,7 @@ if __name__ == "__main__":
                 f'location_percentage    = {pL}',
                 f'location_variability_db= {sigmaL}',
                 f'run_without_clutter    = {"yes" if no_clutter else "no"}',
+                f'run_clutter_loss       = {"yes" if clutter_loss else "no"}',
                 f'output_gpkg            = {"yes" if output_gpkg else "no"}',
             ]
             _txt_file.write_text('\n'.join(_txt_lines) + '\n')
@@ -1777,9 +1788,9 @@ if __name__ == "__main__":
                 self._lv_rx.set('—')
                 self._lv_points.set('—')
             self._lv_spacing.set(f'{interval} m')
-            self._lv_clutter.set(
-                'Disabled' if no_clutter else 'Enabled'
-            )
+            _hgt = 'Heights off' if no_clutter else 'Heights on'
+            _los = ', Loss on' if clutter_loss else ''
+            self._lv_clutter.set(_hgt + _los)
             self._calc_btn.config(
                 state='normal' if self.rx_file else 'disabled',
             )
@@ -1965,7 +1976,10 @@ if __name__ == "__main__":
                 'path_interval_m = 100\n'
                 '\n'
                 '# Disable clutter heights: yes or no\n'
-                'run_without_clutter = no\n'
+                'run_without_clutter = yes\n'
+                '\n'
+                '# Apply clutter loss model: yes or no\n'
+                'run_clutter_loss = no\n'
                 '\n'
                 '# Write a GeoPackage output file: yes or no\n'
                 'output_gpkg = yes\n'
@@ -2220,7 +2234,10 @@ if __name__ == "__main__":
                 return
             _conf_path = study_folder / 'transmitter.conf'
             _orig_clutter = (
-                _cfg['transmitter'].get('run_without_clutter', 'no').strip()
+                _cfg['transmitter'].get('run_without_clutter', 'yes').strip()
+            )
+            _orig_clutter_loss = (
+                _cfg['transmitter'].get('run_clutter_loss', 'no').strip()
             )
             _orig_interval = (
                 _cfg['transmitter'].get('path_interval_m', '100').strip()
@@ -2231,25 +2248,33 @@ if __name__ == "__main__":
             _sdlg.resizable(False, False)
             _sdlg.transient(self.root)
 
+            # Checked = clutter heights ON (run_without_clutter = no).
             _clutter_var = tk.BooleanVar(
-                value=_orig_clutter.lower() == 'yes'
+                value=_orig_clutter.lower() == 'no'
+            )
+            _clutter_loss_var = tk.BooleanVar(
+                value=_orig_clutter_loss.lower() == 'yes'
             )
             _interval_var = tk.StringVar(value=_orig_interval)
             _pad = {'padx': 12, 'pady': 5}
 
             tk.Checkbutton(
-                _sdlg, text='Run without clutter',
+                _sdlg, text='Run with clutter heights',
                 variable=_clutter_var,
             ).grid(row=0, column=0, columnspan=2, sticky='w', **_pad)
+            tk.Checkbutton(
+                _sdlg, text='Run with clutter loss',
+                variable=_clutter_loss_var,
+            ).grid(row=1, column=0, columnspan=2, sticky='w', **_pad)
             tk.Label(
                 _sdlg, text='Path profile sampling interval (m):',
-            ).grid(row=1, column=0, sticky='e', **_pad)
+            ).grid(row=2, column=0, sticky='e', **_pad)
             tk.Entry(
                 _sdlg, textvariable=_interval_var, width=8,
-            ).grid(row=1, column=1, sticky='w', **_pad)
+            ).grid(row=2, column=1, sticky='w', **_pad)
 
             def _save():
-                global no_clutter, interval
+                global no_clutter, clutter_loss, interval
                 _new_iv = _interval_var.get().strip()
                 try:
                     _int_val = int(_new_iv)
@@ -2262,10 +2287,12 @@ if __name__ == "__main__":
                         parent=_sdlg,
                     )
                     return
-                _new_clutter = 'yes' if _clutter_var.get() else 'no'
+                # Checked = heights ON → run_without_clutter = no.
+                _new_clutter = 'no' if _clutter_var.get() else 'yes'
+                _new_cl_loss = 'yes' if _clutter_loss_var.get() else 'no'
                 _lines = _conf_path.read_text().splitlines()
                 _out_lines = []
-                _cf = _ivf = False
+                _cf = _clf = _ivf = False
                 for _ln in _lines:
                     _s = _ln.strip()
                     if _s.startswith('run_without_clutter') and '=' in _s:
@@ -2273,6 +2300,11 @@ if __name__ == "__main__":
                             f'run_without_clutter = {_new_clutter}'
                         )
                         _cf = True
+                    elif _s.startswith('run_clutter_loss') and '=' in _s:
+                        _out_lines.append(
+                            f'run_clutter_loss = {_new_cl_loss}'
+                        )
+                        _clf = True
                     elif _s.startswith('path_interval_m') and '=' in _s:
                         _out_lines.append(f'path_interval_m = {_new_iv}')
                         _ivf = True
@@ -2282,16 +2314,21 @@ if __name__ == "__main__":
                     _out_lines.append(
                         f'run_without_clutter = {_new_clutter}'
                     )
+                if not _clf:
+                    _out_lines.append(
+                        f'run_clutter_loss = {_new_cl_loss}'
+                    )
                 if not _ivf:
                     _out_lines.append(f'path_interval_m = {_new_iv}')
                 _conf_path.write_text('\n'.join(_out_lines) + '\n')
                 _cfg.read(_conf_path)
                 no_clutter = _new_clutter == 'yes'
+                clutter_loss = _new_cl_loss == 'yes'
                 interval = _int_val
                 _sdlg.destroy()
 
             _sbf = tk.Frame(_sdlg)
-            _sbf.grid(row=2, column=0, columnspan=2, pady=(4, 12))
+            _sbf.grid(row=3, column=0, columnspan=2, pady=(4, 12))
             tk.Button(
                 _sbf, text='Save', width=8, command=_save,
             ).pack(side='left', padx=6)
@@ -2507,7 +2544,10 @@ if __name__ == "__main__":
                     'path_interval_m = 100\n'
                     '\n'
                     '# Disable clutter heights: yes or no\n'
-                    'run_without_clutter = no\n'
+                    'run_without_clutter = yes\n'
+                    '\n'
+                    '# Apply clutter loss model: yes or no\n'
+                    'run_clutter_loss = no\n'
                     '\n'
                     '# Write a GeoPackage output file: yes or no\n'
                     'output_gpkg = yes\n',
