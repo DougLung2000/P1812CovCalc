@@ -339,9 +339,39 @@ def apply_fcc_to_transmitter_conf(
     if height_amsl_str and dem_folder and lon_e is not None and lat:
         try:
             height_amsl = float(height_amsl_str)
-            terrain_m = _get_site_elevation_m(
-                lon_e, float(lat), dem_folder,
-            )
+            lat_f = float(lat)
+            terrain_m = _get_site_elevation_m(lon_e, lat_f, dem_folder)
+            if terrain_m is None:
+                # Tile missing — attempt a one-off download then retry.
+                _tile_id = (
+                    f'n{math.ceil(lat_f)}w{math.ceil(-lon_e):03d}'
+                )
+                try:
+                    try:
+                        from P1812CovCalc.usgs_dem_download import (
+                            download_tiles,
+                            is_valid_tile,
+                        )
+                    except ImportError:
+                        from usgs_dem_download import (
+                            download_tiles,
+                            is_valid_tile,
+                        )
+                    if is_valid_tile(_tile_id):
+                        print(
+                            f'Downloading DEM tile {_tile_id}'
+                            ' for site elevation…',
+                            flush=True,
+                        )
+                        download_tiles(
+                            [_tile_id], dem_folder,
+                            lambda *_a: None,
+                        )
+                        terrain_m = _get_site_elevation_m(
+                            lon_e, lat_f, dem_folder,
+                        )
+                except Exception:  # noqa: BLE001, S110
+                    pass
             if terrain_m is not None:
                 agl = round(height_amsl - terrain_m, 1)
                 cfg['transmitter']['antenna_height_agl_m'] = str(agl)
