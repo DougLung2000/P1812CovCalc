@@ -1,2 +1,26 @@
 # P1812CovCalc
-Wrapper for py1812 to create point-to-point and point-to-multipoint coverages studies. Outputs GPKG and csv files. Calculated coverage using azimuth and elevation antenna patterns with and wihtout mechanical tilt. Transmit data can be imported from a TVStudy facility file, including antenna patterns, or manually entered.  
+P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to create point-to-point and point-to-multipoint coverages studies. Coverage is calculated coverage using azimuth and elevation antenna patterns. Spherical geometry is used to add mechanical tilt.
+## Features
+- Transmit locations and antenna patterns can be defined in the _transmitter.conf_ file or created from a facility in an FCC TVStudy facility exported csv file.
+- Receive locations are defined in a csv file with longitude, latitude, and receive antenna height for each location to be studied. A receive site name is optional and extra info, such as measured field strength or power, can be added. 
+- A receive locations csv file covering the area around a transmitter can be generated in the program after specifying area radius, point-spacing, and receive antenna height.
+- Calculations are performed using thte P1812 module from Py1812. Study settings are defined in the transmitter.conf file.
+- Clutter height may be added to the path analysis. It is calculated using an included look up table based on ITU-R P.1812 values using USGS NLCD land cover codes. To speed calculation, the program extracts and caches a bounding box from the full continental U.S. geotiff file before path processing.
+- Clutter loss may be added to the calculated field strength at the receive location, based on an included csv table which calculates clutter loss based on land cover at the receive location, the frequency of the transmitter, and the height of the receive antenna. 
+- Different clutter height and clutter loss calculation tables using the same format as the included files can be specified in the file_paths.conf file.
+- Output includes a text file listing settings and antenna pattern files used, a csv file based on the receive locations file including site name and extra info with added columns for field strength before and after pattern loss, the pattern elevation and azimuth to the receive location or first obstruction, if present, at the transmit antenna, and the receive site elevation. This data is also available in a geopackage file that can be dragged and dropped into QGIS or other GIS program for mapping. 
+- Calculating paths to a large number of receive locations can take a long time, depending on CPU performance and number of  threads. After the initial set of path calculations is completed an estimate of the calculation time and percent remaining is displayed. 
+- Path calculations stored in the output csv file may be reloaded into the study for calculating coverage with different transmitter antenna patterns. If no other parameters are changed, this allows quickly analyzing coverage with different antenna patterns and orientation without the need to recalculate the paths. 
+## Installation
+- Download the NLCD land-use data for the continental U.S. or other available area from [https://www.mrlc.gov/data](https://www.mrlc.gov/data?f%5B0%5D=project_tax_term_term_parents_tax_term_name%3AAnnual%20NLCD)
+- Clone this repository or download and decompress the zip file with the code
+- In the **P1812CovCalc-main** directory, run the _install.py_ program
+
+        `python install.py`
+- The installer will create a **P1812CovCalc-venv** directory. The default location is the home folder. It will create a virtual environment and install Python 3.14 and required dependencies, including _Py1812_ from the [https://github.com/eeveetza/Py1812](https://github.com/eeveetza/Py1812) repository, in the environment.
+- The installer will also create a **P1812CovCalc-data** directory. The default location is the home folder. This contains the editable default parameters used by the program, including FCC OET-69 elevation pattern files and land cover to clutter height and loss tables. 
+- The program will download USGS DEM files as needed, but the installer will prompt for the location to save these files. If the files are already available on the computer, enter the path to the existing USGS DEM 1-second geotiff files. 
+- For clutter calculations the USGS NLCD geotiff is required. Entire the path to the _Annual_NLCD_LndCov_2025_CU_C1V2.tif_ file or similar file previously downloaded. 
+- The installer will prompt for a location for the study folder.  Accept the default location or enter a different one. This folder contains the settings specific to a study, including locations and input and output data. 
+- The _P1812_ module from _Py1812_ requires the _P1812.npz_ file which is not included. See [https://github.com/eeveetza/Py1812#integrating-itu-digital-products](https://github.com/eeveetza/Py1812#integrating-itu-digital-products) for information on how to create and use this file. This file MUST be created before the program is run. If a copy has been created before running the installer, the installer will prompt for the file location and copy it into the correct location in the virtual environment. 
+- Change to the **P1812CovCalc-venv** directory BEFORE attempting to run the program. 
