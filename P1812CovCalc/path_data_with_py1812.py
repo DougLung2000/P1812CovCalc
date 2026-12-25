@@ -2370,6 +2370,9 @@ if __name__ == "__main__":
             _orig_interval = (
                 _cfg['transmitter'].get('path_interval_m', '100').strip()
             )
+            _orig_gpkg = (
+                _cfg['transmitter'].get('output_gpkg', 'no').strip()
+            )
 
             _sdlg = tk.Toplevel(self.root)
             _sdlg.title('Settings')
@@ -2383,6 +2386,9 @@ if __name__ == "__main__":
             _clutter_loss_var = tk.BooleanVar(
                 value=_orig_clutter_loss.lower() == 'yes'
             )
+            _gpkg_var = tk.BooleanVar(
+                value=_orig_gpkg.lower() == 'yes'
+            )
             _interval_var = tk.StringVar(value=_orig_interval)
             _pad = {'padx': 12, 'pady': 5}
 
@@ -2394,15 +2400,19 @@ if __name__ == "__main__":
                 _sdlg, text='Run with clutter loss',
                 variable=_clutter_loss_var,
             ).grid(row=1, column=0, columnspan=2, sticky='w', **_pad)
+            tk.Checkbutton(
+                _sdlg, text='Create GeoPackage output',
+                variable=_gpkg_var,
+            ).grid(row=2, column=0, columnspan=2, sticky='w', **_pad)
             tk.Label(
                 _sdlg, text='Path profile sampling interval (m):',
-            ).grid(row=2, column=0, sticky='e', **_pad)
+            ).grid(row=3, column=0, sticky='e', **_pad)
             tk.Entry(
                 _sdlg, textvariable=_interval_var, width=8,
-            ).grid(row=2, column=1, sticky='w', **_pad)
+            ).grid(row=3, column=1, sticky='w', **_pad)
 
             def _save():
-                global no_clutter, clutter_loss, interval
+                global no_clutter, clutter_loss, output_gpkg, interval
                 _new_iv = _interval_var.get().strip()
                 try:
                     _int_val = int(_new_iv)
@@ -2418,9 +2428,10 @@ if __name__ == "__main__":
                 # Checked = heights ON → run_without_clutter = no.
                 _new_clutter = 'no' if _clutter_var.get() else 'yes'
                 _new_cl_loss = 'yes' if _clutter_loss_var.get() else 'no'
+                _new_gpkg = 'yes' if _gpkg_var.get() else 'no'
                 _lines = _conf_path.read_text().splitlines()
                 _out_lines = []
-                _cf = _clf = _ivf = False
+                _cf = _clf = _gf = _ivf = False
                 for _ln in _lines:
                     _s = _ln.strip()
                     if _s.startswith('run_without_clutter') and '=' in _s:
@@ -2433,6 +2444,9 @@ if __name__ == "__main__":
                             f'run_clutter_loss = {_new_cl_loss}'
                         )
                         _clf = True
+                    elif _s.startswith('output_gpkg') and '=' in _s:
+                        _out_lines.append(f'output_gpkg = {_new_gpkg}')
+                        _gf = True
                     elif _s.startswith('path_interval_m') and '=' in _s:
                         _out_lines.append(f'path_interval_m = {_new_iv}')
                         _ivf = True
@@ -2446,17 +2460,20 @@ if __name__ == "__main__":
                     _out_lines.append(
                         f'run_clutter_loss = {_new_cl_loss}'
                     )
+                if not _gf:
+                    _out_lines.append(f'output_gpkg = {_new_gpkg}')
                 if not _ivf:
                     _out_lines.append(f'path_interval_m = {_new_iv}')
                 _conf_path.write_text('\n'.join(_out_lines) + '\n')
                 _cfg.read(_conf_path)
                 no_clutter = _new_clutter == 'yes'
                 clutter_loss = _new_cl_loss == 'yes'
+                output_gpkg = _new_gpkg == 'yes'
                 interval = _int_val
                 _sdlg.destroy()
 
             _sbf = tk.Frame(_sdlg)
-            _sbf.grid(row=3, column=0, columnspan=2, pady=(4, 12))
+            _sbf.grid(row=4, column=0, columnspan=2, pady=(4, 12))
             tk.Button(
                 _sbf, text='Save', width=8, command=_save,
             ).pack(side='left', padx=6)

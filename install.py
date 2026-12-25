@@ -406,7 +406,9 @@ def print_next_steps(launcher, conf_path, paths, npz_installed=False):
               {paths["tif_dir"]}
 
         4.  Run the application
-              {launcher}
+            Change to the venv directory and launch:
+              cd {launcher.parent}
+              ./{launcher.name}
     """))
 
 
