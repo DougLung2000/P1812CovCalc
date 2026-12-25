@@ -1,9 +1,7 @@
 __pycache__
-*.csv
-*.ods
-study/
 file_paths.conf
 
 # Track bundled data files inside the package
 !P1812CovCalc/Antenna_Patterns/*.csv
 !P1812CovCalc/data/*.csv
+CLAUDE.md
