@@ -4,7 +4,7 @@ P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to 
 - Transmit locations and antenna patterns can be defined in the _transmitter.conf_ file or created from a facility in an FCC TVStudy facility exported csv file.
 - Receive locations are defined in a csv file with longitude, latitude, and receive antenna height for each location to be studied. A receive site name is optional and extra info, such as measured field strength or power, can be added. 
 - A receive locations csv file covering the area around a transmitter can be generated in the program after specifying area radius, point-spacing, and receive antenna height.
-- Calculations are performed using thte P1812 module from Py1812. Study settings are defined in the transmitter.conf file.
+- Calculations are performed using the P1812 module from Py1812. Study settings are defined in the transmitter.conf file.
 - Clutter height may be added to the path analysis. It is calculated using an included look up table based on ITU-R P.1812 values using USGS NLCD land cover codes. To speed calculation, the program extracts and caches a bounding box from the full continental U.S. geotiff file before path processing.
 - Clutter loss may be added to the calculated field strength at the receive location, based on an included csv table which calculates clutter loss based on land cover at the receive location, the frequency of the transmitter, and the height of the receive antenna. 
 - Different clutter height and clutter loss calculation tables using the same format as the included files can be specified in the file_paths.conf file.
