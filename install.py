@@ -122,6 +122,19 @@ def setup_venv(venv_dir, python_exe):
     )
     print('  Upgrading pip …')
     _run([str(pip), 'install', '--quiet', '--upgrade', 'pip', 'setuptools'])
+
+    # Py1812 is not on PyPI; install from GitHub unless already present.
+    _py1812_ok = subprocess.run(
+        [str(python_in_venv), '-c', 'import Py1812'],
+        check=False, capture_output=True,
+    ).returncode == 0
+    if _py1812_ok:
+        print('  Py1812 already installed — skipping.')
+    else:
+        print('  Installing Py1812 from GitHub …')
+        _run([str(pip), 'install', '--quiet',
+              'git+https://github.com/eeveetza/Py1812.git'])
+
     print('  Installing P1812CovCalc and dependencies …')
     _run([str(pip), 'install', '--quiet', str(HERE)])
     print('  Done.')

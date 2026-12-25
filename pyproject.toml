@@ -15,8 +15,9 @@ dependencies = [
     "shapely",
     "scipy",
     "platformdirs",
-    "Py1812",
 ]
+# Py1812 is NOT on PyPI — install.py handles it from GitHub:
+#   pip install git+https://github.com/eeveetza/Py1812.git
 
 [tool.setuptools.packages.find]
 where = ["."]
