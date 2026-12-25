@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "P1812CovCalc"
 version = "0.1.0"
 description = "ITU-R P.1812 path loss and coverage calculation tools"
-requires-python = ">=3.9"
+requires-python = ">=3.14"
 dependencies = [
     "numpy",
     "pandas",
@@ -14,7 +14,19 @@ dependencies = [
     "rasterio",
     "shapely",
     "scipy",
+    "platformdirs",
     "Py1812",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["P1812CovCalc*"]
+
+[tool.setuptools.package-data]
+P1812CovCalc = [
+    "Antenna_Patterns/*.csv",
+    "data/*.txt",
+    "data/*.csv",
 ]
 
 [tool.ruff]

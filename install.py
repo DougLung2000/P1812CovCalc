@@ -1,0 +1,385 @@
+"""P1812CovCalc installer / setup wizard.
+
+Run with any Python 3.9+ interpreter:
+    python install.py
+
+The wizard will:
+  1. Locate or verify a Python 3.14 interpreter.
+  2. Create a virtual environment at a directory you choose.
+  3. Install P1812CovCalc and all dependencies into it.
+  4. Ask where you want data files, studies, DEM tiles, and NLCD raster.
+  5. Write file_paths.conf to your data directory.
+  6. Copy bundled data files (antenna patterns, clutter tables) to your
+     data directory.
+  7. Create a launcher script so you can run the app without activating
+     the venv manually.
+  8. Print next-step instructions for the ITU data files and NLCD raster.
+
+Re-running this script on an existing install upgrades the venv in place
+and skips the directory questions if file_paths.conf already exists.
+"""
+
+import platform
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+HERE = Path(__file__).resolve().parent
+CONF_TEMPLATE = HERE / 'file_paths.conf.template'
+
+
+def _ask(prompt, default):
+    """Prompt the user, returning default if they press Enter."""
+    display = f'{prompt} [{default}]: '
+    try:
+        answer = input(display).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(0)
+    return answer if answer else str(default)
+
+
+def _yn(prompt, default=True):
+    """Ask a yes/no question."""
+    suffix = ' [Y/n]: ' if default else ' [y/N]: '
+    try:
+        answer = input(prompt + suffix).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(0)
+    if not answer:
+        return default
+    return answer.startswith('y')
+
+
+def _header(text):
+    print()
+    print('=' * 60)
+    print(f'  {text}')
+    print('=' * 60)
+
+
+def _run(cmd, **kwargs):
+    """Run a command, raise on failure."""
+    result = subprocess.run(cmd, check=False, **kwargs)
+    if result.returncode != 0:
+        print(f'\nError running: {" ".join(str(c) for c in cmd)}')
+        sys.exit(result.returncode)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Step 1 — Find Python 3.14
+# ---------------------------------------------------------------------------
+
+def find_python314():
+    """Return path to a Python 3.14 interpreter."""
+    candidates = ['python3.14', 'python3', 'python']
+    for name in candidates:
+        path = shutil.which(name)
+        if not path:
+            continue
+        try:
+            out = subprocess.check_output(
+                [path, '-c', 'import sys; print(sys.version_info[:2])'],
+                text=True,
+            ).strip()
+            if out == '(3, 14)':
+                return path
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Step 2 — Create / update venv
+# ---------------------------------------------------------------------------
+
+def setup_venv(venv_dir, python_exe):
+    """Create or update the virtual environment."""
+    venv_dir = Path(venv_dir)
+    python_in_venv = (
+        venv_dir / 'bin' / 'python'
+        if platform.system() != 'Windows'
+        else venv_dir / 'Scripts' / 'python.exe'
+    )
+    if python_in_venv.exists():
+        print(f'  Existing venv found at {venv_dir} — upgrading.')
+    else:
+        print(f'  Creating venv at {venv_dir} …')
+        _run([python_exe, '-m', 'venv', str(venv_dir)])
+
+    pip = (
+        venv_dir / 'bin' / 'pip'
+        if platform.system() != 'Windows'
+        else venv_dir / 'Scripts' / 'pip.exe'
+    )
+    print('  Upgrading pip …')
+    _run([str(pip), 'install', '--quiet', '--upgrade', 'pip', 'setuptools'])
+    print('  Installing P1812CovCalc and dependencies …')
+    _run([str(pip), 'install', '--quiet', str(HERE)])
+    print('  Done.')
+    return str(python_in_venv)
+
+
+# ---------------------------------------------------------------------------
+# Step 3 — Gather directory paths from user
+# ---------------------------------------------------------------------------
+
+def _platformdirs_data():
+    """Return platform user data dir for P1812CovCalc, or None."""
+    try:
+        from platformdirs import user_data_dir
+        return Path(user_data_dir('P1812CovCalc'))
+    except ImportError:
+        return None
+
+
+def gather_paths(existing_conf):
+    """Return a dict of path strings from user input."""
+    if existing_conf and existing_conf.exists() and _yn(
+        f'\n  file_paths.conf found at {existing_conf}.\n'
+        '  Keep existing directory settings?',
+    ):
+        import configparser
+        cfg = configparser.ConfigParser()
+        cfg.read(existing_conf)
+        p = cfg['paths']
+        return {
+            'data_dir':     str(existing_conf.parent),
+            'study_folder': p.get('study_folder', ''),
+            'tif_dir':      p.get('tif_dir', ''),
+            'lu_file':      p.get('lu_file', ''),
+        }
+
+    home = Path.home()
+    _header('Directory setup')
+    print(textwrap.dedent("""\
+        Please enter the directories for each path.
+        Press Enter to accept the default shown in [brackets].
+    """))
+
+    data_dir = Path(_ask(
+        '  Data directory (file_paths.conf, antenna patterns, clutter tables)',
+        home / 'P1812CovCalc-data',
+    ))
+    study_dir = Path(_ask(
+        '  Studies directory (study folders are created here)',
+        home / 'P1812CovCalc-studies',
+    ))
+    dem_dir = Path(_ask(
+        '  USGS DEM directory (1-arc-second GeoTIFF tiles)',
+        home / 'P1812CovCalc-data' / 'USGS_DEM',
+    ))
+    lu_file = _ask(
+        '  NLCD land-cover raster (.tif) — full path\n'
+        '  (leave blank to set later in file_paths.conf)',
+        '',
+    )
+    return {
+        'data_dir':     str(data_dir),
+        'study_folder': str(study_dir),
+        'tif_dir':      str(dem_dir),
+        'lu_file':      lu_file,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Step 4 — Write file_paths.conf and copy data files
+# ---------------------------------------------------------------------------
+
+def write_config(paths, venv_python):
+    """Write file_paths.conf and copy bundled data files to data_dir."""
+    data_dir = Path(paths['data_dir'])
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    # Locate bundled package data files via installed package location.
+    try:
+        result = subprocess.check_output(
+            [venv_python, '-c',
+             ('import P1812CovCalc; '
+              'from pathlib import Path; '
+              'print(Path(P1812CovCalc.__file__).parent)')],
+            text=True,
+        ).strip()
+        pkg_dir = Path(result)
+    except subprocess.CalledProcessError:
+        pkg_dir = HERE / 'P1812CovCalc'
+
+    # Copy Antenna_Patterns.
+    src_patterns = pkg_dir / 'Antenna_Patterns'
+    dst_patterns = data_dir / 'Antenna_Patterns'
+    if src_patterns.exists():
+        shutil.copytree(src_patterns, dst_patterns, dirs_exist_ok=True)
+        print(f'  Antenna patterns → {dst_patterns}')
+
+    # Copy clutter data files.
+    src_data = pkg_dir / 'data'
+    for _fname in ('NLCD_Clutter_Heights_P1812.txt', 'NLCD_Clutter_Loss.csv'):
+        src = src_data / _fname
+        if src.exists():
+            shutil.copy2(src, data_dir / _fname)
+            print(f'  {_fname} → {data_dir / _fname}')
+
+    # Create DEM directory.
+    dem_dir = Path(paths['tif_dir'])
+    if paths['tif_dir']:
+        dem_dir.mkdir(parents=True, exist_ok=True)
+        print(f'  USGS DEM directory: {dem_dir}')
+
+    # Write file_paths.conf.
+    conf_path = data_dir / 'file_paths.conf'
+    az_pattern = str(dst_patterns / 'Non_Directional_AZ.csv')
+    conf_lines = [
+        '# P1812CovCalc file path configuration\n',
+        '# Edit paths below to match your local file system.\n',
+        '# See file_paths.conf.template for full documentation.\n',
+        '\n',
+        '[paths]\n',
+        '\n',
+        '# Directory containing USGS 1-arc-second DEM GeoTIFF tiles\n',
+        f'tif_dir = {paths["tif_dir"]}\n',
+        '\n',
+        '# Full NLCD land-cover raster (.tif)\n',
+        '# Update this path whenever you switch to a newer NLCD release.\n',
+        f'lu_file = {paths["lu_file"]}\n',
+        '\n',
+        '# Clutter height lookup (blank = use bundled default)\n',
+        'clutter_height_lookup =\n',
+        '\n',
+        '# Clutter loss lookup CSV (blank = use bundled default)\n',
+        'clutter_loss_lookup =\n',
+        '\n',
+        '# Directory where study folders are created\n',
+        f'study_folder = {paths["study_folder"]}\n',
+        '\n',
+        '# Default azimuth antenna pattern\n',
+        f'azimuth_pattern = {az_pattern}\n',
+    ]
+    conf_path.write_text(''.join(conf_lines))
+    print(f'  file_paths.conf → {conf_path}')
+    return conf_path
+
+
+# ---------------------------------------------------------------------------
+# Step 5 — Create launcher script
+# ---------------------------------------------------------------------------
+
+def write_launcher(venv_dir, conf_path):
+    """Write a launcher script that sets P1812COVCONFIG and runs the app."""
+    venv_dir = Path(venv_dir)
+    if platform.system() == 'Windows':
+        launcher = venv_dir / 'p1812covmap.bat'
+        launcher.write_text(
+            f'@echo off\n'
+            f'set P1812COVCONFIG={conf_path}\n'
+            f'"{venv_dir / "Scripts" / "python.exe"}"'
+            f' -m P1812CovCalc %*\n',
+        )
+    else:
+        launcher = venv_dir / 'p1812covmap'
+        launcher.write_text(
+            '#!/bin/sh\n'
+            f'export P1812COVCONFIG="{conf_path}"\n'
+            f'exec "{venv_dir / "bin" / "python"}" -m P1812CovCalc "$@"\n',
+        )
+        launcher.chmod(0o755)
+    print(f'  Launcher → {launcher}')
+    return launcher
+
+
+# ---------------------------------------------------------------------------
+# Step 6 — Print next steps
+# ---------------------------------------------------------------------------
+
+def print_next_steps(launcher, conf_path, paths):
+    _header('Installation complete')
+    print(f'\n  Launcher:        {launcher}')
+    print(f'  Configuration:   {conf_path}')
+    print(f'  Studies folder:  {paths["study_folder"]}')
+    print(f'  USGS DEM folder: {paths["tif_dir"]}')
+    print()
+    print(textwrap.dedent(f"""\
+        NEXT STEPS
+        ----------
+        1.  Py1812 ITU data files
+            The Py1812 package requires additional ITU propagation data
+            files that are NOT bundled with the pip install.
+            Follow the setup instructions at:
+              https://github.com/eeveetza/Py1812
+
+        2.  NLCD land-cover raster
+            Download the latest annual bundle for the continental US:
+              https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/Annual_NLCD_LndCov_2025_CU_C1V2.zip
+            Extract the .tif file and set lu_file in:
+              {conf_path}
+            Update that path whenever you switch to a newer NLCD release.
+
+            Other / non-CONUS files are available at:
+              https://www.mrlc.gov/data
+            Use the "Land Cover" filter under "Products" on the left panel.
+
+        3.  USGS DEM tiles
+            Tiles are auto-downloaded by the program when needed, or you
+            can pre-populate the DEM folder:
+              {paths["tif_dir"]}
+
+        4.  Run the application
+              {launcher}
+    """))
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main():
+    _header('P1812CovCalc Setup Wizard')
+
+    # --- Find Python 3.14 ---
+    py = find_python314()
+    if py is None:
+        print('\nPython 3.14 is required but was not found on your PATH.')
+        print('Install it (e.g. sudo dnf install python3.14) and re-run.')
+        sys.exit(1)
+    print(f'\n  Using Python 3.14 interpreter: {py}')
+
+    # --- Choose venv location ---
+    _header('Virtual environment')
+    default_venv = Path.home() / 'P1812CovCalc-venv'
+    venv_dir = Path(_ask(
+        '  Virtual environment directory',
+        default_venv,
+    ))
+
+    venv_python = setup_venv(venv_dir, py)
+
+    # --- Gather paths ---
+    pdata = _platformdirs_data()
+    existing_conf = pdata / 'file_paths.conf' if pdata else None
+    paths = gather_paths(existing_conf)
+
+    # --- Write config & copy data ---
+    _header('Writing configuration and data files')
+    conf_path = write_config(paths, venv_python)
+
+    # Optionally create studies directory.
+    study_dir = Path(paths['study_folder'])
+    study_dir.mkdir(parents=True, exist_ok=True)
+
+    # --- Launcher ---
+    _header('Creating launcher')
+    launcher = write_launcher(venv_dir, conf_path)
+
+    # --- Done ---
+    print_next_steps(launcher, conf_path, paths)
+
+
+if __name__ == '__main__':
+    main()

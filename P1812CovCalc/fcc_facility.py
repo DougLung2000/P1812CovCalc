@@ -6,7 +6,7 @@ import glob
 import math
 from pathlib import Path
 
-_PATTERNS_DIR = Path(__file__).parent.parent / 'Antenna_Patterns'
+_PATTERNS_DIR = Path(__file__).parent / 'Antenna_Patterns'
 DEFAULT_AZ_PATTERN = str(_PATTERNS_DIR / 'Non_Directional_AZ.csv')
 
 # TV channel centre frequencies in MHz, indexed as stored in FCC facility data.

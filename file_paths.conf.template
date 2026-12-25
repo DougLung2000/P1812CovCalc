@@ -1,0 +1,38 @@
+# P1812CovCalc file path configuration
+# Copy this file to your data directory and edit the values below.
+# The program looks for file_paths.conf in (priority order):
+#   1. Path given by the P1812COVCONFIG environment variable
+#   2. Platform user-data directory  (~/.local/share/P1812CovCalc/ on Linux,
+#      ~/Library/Application Support/P1812CovCalc/ on macOS,
+#      %APPDATA%\P1812CovCalc\ on Windows)
+#   3. The project root directory (development / source installs)
+
+[paths]
+
+# Directory containing USGS 1-arc-second DEM GeoTIFF elevation rasters.
+# Download tiles via the program's auto-download feature or manually from
+# https://prd-tnm.s3.amazonaws.com/index.html?prefix=StagedProducts/Elevation/1/TIFF/
+tif_dir = /path/to/USGS_DEM
+
+# Full NLCD land-cover raster for the continental US.
+# Download the latest annual bundle from:
+#   https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/Annual_NLCD_LndCov_2025_CU_C1V2.zip
+# Other / non-CONUS files: https://www.mrlc.gov/data
+#   (use the "Land Cover" filter under "Products" on the left panel)
+# Update this path whenever you replace the file with a newer release.
+lu_file = /path/to/Annual_NLCD_LndCov_YYYY_CU_C1VX.tif
+
+# NLCD land-use code to clutter height lookup table.
+# Leave blank to use the default table bundled with the program.
+clutter_height_lookup =
+
+# NLCD land-use code to clutter loss lookup table (CSV).
+# Leave blank to use the default table bundled with the program.
+clutter_loss_lookup =
+
+# Directory where study folders (input, transmitter.conf, output) are created.
+study_folder = /path/to/Studies
+
+# Default azimuth antenna pattern (CSV) used when transmitter.conf has none.
+# Leave blank to use the non-directional pattern bundled with the program.
+azimuth_pattern =

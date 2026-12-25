@@ -26,15 +26,47 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import calculate_default_transform
 from rasterio.warp import transform as warp_transform
 
+_PKG_DATA = Path(__file__).parent / 'data'
+_PKG_PATTERNS = Path(__file__).parent / 'Antenna_Patterns'
+
+
+def _find_config_path():
+    """Return path to file_paths.conf.
+
+    Resolution order:
+      1. P1812COVCONFIG environment variable (explicit override)
+      2. platformdirs user data directory
+      3. Dev fallback: file_paths.conf next to the project root
+    """
+    _env = os.environ.get('P1812COVCONFIG')
+    if _env:
+        return Path(_env)
+    try:
+        from platformdirs import user_data_dir
+        _p = Path(user_data_dir('P1812CovCalc')) / 'file_paths.conf'
+        if _p.exists():
+            return _p
+    except ImportError:
+        pass
+    return Path(__file__).parent.parent / 'file_paths.conf'
+
+
 _cfg = configparser.ConfigParser()
-_cfg_path = Path(__file__).parent.parent / 'file_paths.conf'
+_cfg_path = _find_config_path()
 _cfg.read(_cfg_path)
 
-study_folder = Path(_cfg['paths']['study_folder'])
-tif_dir = _cfg['paths']['tif_dir']
-LU_file = _cfg['paths']['lu_file']
-Clutter_height_lookup = _cfg['paths']['clutter_height_lookup']
-Clutter_Loss_Lookup = _cfg['paths'].get('clutter_loss_lookup', '')
+_paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
+study_folder = Path(_paths.get('study_folder') or Path.home())
+tif_dir = _paths.get('tif_dir', '')
+LU_file = _paths.get('lu_file', '')
+Clutter_height_lookup = (
+    _paths.get('clutter_height_lookup') or
+    str(_PKG_DATA / 'NLCD_Clutter_Heights_P1812.txt')
+)
+Clutter_Loss_Lookup = (
+    _paths.get('clutter_loss_lookup') or
+    str(_PKG_DATA / 'NLCD_Clutter_Loss.csv')
+)
 
 _transmitter_conf_ok = False
 interval = 100

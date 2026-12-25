@@ -1,0 +1,6 @@
+Type,Land_Use_Codes,Clutter_Height,Low_VHF_Loss,High_VHF_Loss,UHF_Loss,Microwave_Loss
+Open,11;12;21;;31;52;71;73;74;81;82;90;95,0,0,0,0,0
+Suburban_low_density,22,6,5,7,10,15
+Suburban_high_density,23,10,5,7,10,15
+Forest,41;42;43,15,4,7,12,30
+Dense Urban,24,20,12,15,20,30
