@@ -680,7 +680,7 @@ if __name__ == "__main__":
 
     def _save_study_folder_to_conf(folder):
         """Persist folder path to file_paths.conf."""
-        _fp = Path(__file__).parent.parent / 'file_paths.conf'
+        _fp = _cfg_path
         _lines = _fp.read_text().splitlines()
         _fp.write_text(
             '\n'.join(
@@ -2332,11 +2332,19 @@ if __name__ == "__main__":
                     break
 
                 _out_path = _input_dir / _fname
-                write_receive_locations(
-                    point_spacing=_spacing,
-                    study_radius_km=_radius,
-                    output_path=_out_path,
-                )
+                try:
+                    write_receive_locations(
+                        point_spacing=_spacing,
+                        study_radius_km=_radius,
+                        output_path=_out_path,
+                    )
+                except ValueError as _e:
+                    messagebox.showerror(
+                        'Missing transmitter data',
+                        str(_e),
+                        parent=self.root,
+                    )
+                    return
                 self.rx_file = _out_path
                 self.rx_gen_spacing = _spacing
                 self.rx_output_name = None

@@ -41,6 +41,11 @@ def _read_site_lonlat():
     _paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
     study_folder = Path(_paths['study_folder'])
     _cfg.read(study_folder / 'transmitter.conf')
+    if 'transmitter' not in _cfg or 'site_lon_lat' not in _cfg['transmitter']:
+        raise ValueError(
+            f'transmitter.conf not found or missing site_lon_lat in '
+            f'{study_folder}'
+        )
     lon_s, lat_s = _cfg['transmitter']['site_lon_lat'].split(',')
     return float(lon_s), float(lat_s)
 
