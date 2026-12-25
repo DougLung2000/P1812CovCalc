@@ -141,6 +141,58 @@ def setup_venv(venv_dir, python_exe):
     return str(python_in_venv)
 
 
+def install_p1812_npz(python_in_venv):
+    """Copy an existing P1812.npz into the venv's Py1812 package directory.
+
+    Returns True if the file was copied, False if the user skipped.
+    """
+    # Check whether P1812.npz is already present in the installed package.
+    _check_script = (
+        'from importlib.resources import files; '
+        'p = files("Py1812").joinpath("P1812.npz"); '
+        'print("exists" if p.is_file() else "missing")'
+    )
+    result = subprocess.run(
+        [python_in_venv, '-c', _check_script],
+        check=False, capture_output=True, text=True,
+    )
+    already_there = result.returncode == 0 and result.stdout.strip() == 'exists'
+    if already_there:
+        print('  P1812.npz already present in Py1812 package — skipping.')
+        return True
+
+    print()
+    print('  P1812.npz is NOT present in the Py1812 package.')
+    print('  If you already have a copy of P1812.npz you can supply its path')
+    print('  now to skip the ITU data-file download steps.')
+    src_str = _ask('  Path to existing P1812.npz (leave blank to skip)', '')
+    if not src_str:
+        return False
+
+    src = Path(src_str).expanduser().resolve()
+    if not src.is_file():
+        print(f'  File not found: {src}  — skipping.')
+        return False
+
+    # Locate the installed Py1812 package directory.
+    _loc_script = (
+        'import Py1812, os; '
+        'print(os.path.dirname(Py1812.__file__))'
+    )
+    result2 = subprocess.run(
+        [python_in_venv, '-c', _loc_script],
+        check=False, capture_output=True, text=True,
+    )
+    if result2.returncode != 0 or not result2.stdout.strip():
+        print('  Could not locate Py1812 package directory — skipping.')
+        return False
+
+    dst = Path(result2.stdout.strip()) / 'P1812.npz'
+    shutil.copy2(src, dst)
+    print(f'  P1812.npz → {dst}')
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Step 3 — Gather directory paths from user
 # ---------------------------------------------------------------------------
@@ -311,22 +363,32 @@ def write_launcher(venv_dir, conf_path):
 # Step 6 — Print next steps
 # ---------------------------------------------------------------------------
 
-def print_next_steps(launcher, conf_path, paths):
+def print_next_steps(launcher, conf_path, paths, npz_installed=False):
+    """Print post-installation instructions."""
     _header('Installation complete')
     print(f'\n  Launcher:        {launcher}')
     print(f'  Configuration:   {conf_path}')
     print(f'  Studies folder:  {paths["study_folder"]}')
     print(f'  USGS DEM folder: {paths["tif_dir"]}')
     print()
+
+    if npz_installed:
+        p1812_step = (
+            '1.  Py1812 ITU data files  ✓  (P1812.npz already installed)\n'
+        )
+    else:
+        p1812_step = textwrap.dedent("""\
+            1.  Py1812 ITU data files  ** ACTION REQUIRED **
+                P1812.npz was not supplied.  Download the required ITU data
+                files and create P1812.npz by following the setup instructions
+                at:
+                  https://github.com/eeveetza/Py1812
+        """)
+
     print(textwrap.dedent(f"""\
         NEXT STEPS
         ----------
-        1.  Py1812 ITU data files
-            The Py1812 package requires additional ITU propagation data
-            files that are NOT bundled with the pip install.
-            Follow the setup instructions at:
-              https://github.com/eeveetza/Py1812
-
+        {p1812_step}
         2.  NLCD land-cover raster
             Download the latest annual bundle for the continental US:
               https://www.mrlc.gov/downloads/sciweb1/shared/mrlc/data-bundles/Annual_NLCD_LndCov_2025_CU_C1V2.zip
@@ -373,6 +435,10 @@ def main():
 
     venv_python = setup_venv(venv_dir, py)
 
+    # --- Offer to copy an existing P1812.npz ---
+    _header('Py1812 data file (P1812.npz)')
+    _npz_installed = install_p1812_npz(venv_python)
+
     # --- Gather paths ---
     pdata = _platformdirs_data()
     existing_conf = pdata / 'file_paths.conf' if pdata else None
@@ -391,7 +457,7 @@ def main():
     launcher = write_launcher(venv_dir, conf_path)
 
     # --- Done ---
-    print_next_steps(launcher, conf_path, paths)
+    print_next_steps(launcher, conf_path, paths, _npz_installed)
 
 
 if __name__ == '__main__':
