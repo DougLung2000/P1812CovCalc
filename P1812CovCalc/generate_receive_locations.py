@@ -19,12 +19,16 @@ receive_height_m : 2.4 m
 """
 
 import argparse
-import configparser
 import csv
 from pathlib import Path
 
 import numpy as np
 from pyproj import Proj, Transformer
+
+try:
+    from P1812CovCalc._config import read_file_paths_conf
+except ImportError:
+    from _config import read_file_paths_conf
 
 DEFAULT_SPACING_M = 500
 DEFAULT_RADIUS_KM = 85
@@ -33,9 +37,9 @@ DEFAULT_RCV_HGT_M = 3.1
 
 def _read_site_lonlat():
     """Return (longitude, latitude) from transmitter.conf via file_paths.conf."""
-    _cfg = configparser.ConfigParser()
-    _cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
-    study_folder = Path(_cfg['paths']['study_folder'])
+    _cfg = read_file_paths_conf()
+    _paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
+    study_folder = Path(_paths['study_folder'])
     _cfg.read(study_folder / 'transmitter.conf')
     lon_s, lat_s = _cfg['transmitter']['site_lon_lat'].split(',')
     return float(lon_s), float(lat_s)
@@ -112,9 +116,9 @@ def write_receive_locations(
         study_coordinates = _read_site_lonlat()
 
     if output_path is None:
-        _cfg = configparser.ConfigParser()
-        _cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
-        study_folder = Path(_cfg['paths']['study_folder'])
+        _cfg2 = read_file_paths_conf()
+        _p2 = _cfg2['paths'] if 'paths' in _cfg2 else {}  # noqa: SIM401
+        study_folder = Path(_p2['study_folder'])
         output_path = study_folder / 'receive_locations (calculated).csv'
 
     coords = generate_receive_locations(

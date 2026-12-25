@@ -1,4 +1,3 @@
-import configparser
 import csv
 import datetime
 import glob
@@ -29,31 +28,13 @@ from rasterio.warp import transform as warp_transform
 _PKG_DATA = Path(__file__).parent / 'data'
 _PKG_PATTERNS = Path(__file__).parent / 'Antenna_Patterns'
 
+try:
+    from P1812CovCalc._config import find_config_path, read_file_paths_conf
+except ImportError:
+    from _config import find_config_path, read_file_paths_conf
 
-def _find_config_path():
-    """Return path to file_paths.conf.
-
-    Resolution order:
-      1. P1812COVCONFIG environment variable (explicit override)
-      2. platformdirs user data directory
-      3. Dev fallback: file_paths.conf next to the project root
-    """
-    _env = os.environ.get('P1812COVCONFIG')
-    if _env:
-        return Path(_env)
-    try:
-        from platformdirs import user_data_dir
-        _p = Path(user_data_dir('P1812CovCalc')) / 'file_paths.conf'
-        if _p.exists():
-            return _p
-    except ImportError:
-        pass
-    return Path(__file__).parent.parent / 'file_paths.conf'
-
-
-_cfg = configparser.ConfigParser()
-_cfg_path = _find_config_path()
-_cfg.read(_cfg_path)
+_cfg_path = find_config_path()
+_cfg = read_file_paths_conf()
 
 _paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
 study_folder = Path(_paths.get('study_folder') or Path.home())

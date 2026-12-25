@@ -1,6 +1,6 @@
 import rasterio
-from rasterio.enums import Resampling
 import rasterio.shutil
+from rasterio.enums import Resampling
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import calculate_default_transform
@@ -21,8 +21,8 @@ with rasterio.open("Annual_NLCD_LndCov_2024_CU_C1V1.tif") as src:
     res_y = -default_transform.e
 
     # 2. Compute exact pixel dimensions for your target bounding box
-    dst_width = max(int(round((xmax - xmin) / res_x)), 1)
-    dst_height = max(int(round((ymax - ymin) / res_y)), 1)
+    dst_width = max(round((xmax - xmin) / res_x), 1)
+    dst_height = max(round((ymax - ymin) / res_y), 1)
     dst_transform = from_bounds(xmin, ymin, xmax, ymax, dst_width, dst_height)
 
     # 3. Virtually warp and crop on the fly using nearest-neighbor resampling

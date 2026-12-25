@@ -1,4 +1,3 @@
-import configparser
 import csv
 import os
 from pathlib import Path
@@ -6,9 +5,15 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-_cfg = configparser.ConfigParser()
-_cfg.read(Path(__file__).parent.parent / 'file_paths.conf')
-_cfg.read(Path(_cfg['paths']['study_folder']) / 'transmitter.conf')
+try:
+    from P1812CovCalc._config import read_file_paths_conf
+except ImportError:
+    from _config import read_file_paths_conf
+
+_cfg = read_file_paths_conf()
+_paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
+if _paths.get('study_folder'):
+    _cfg.read(Path(_paths['study_folder']) / 'transmitter.conf')
 
 
 def load_pattern_csv(file_path, verbose=True):
@@ -92,14 +97,18 @@ def get_tilted_field_cubic(
         az_angles, az_fields = az_data
     else:
         if azimuth_file is None:
-            azimuth_file = _cfg['paths']['azimuth_pattern']
+            azimuth_file = _paths.get('azimuth_pattern') or _cfg.get(
+                'transmitter', 'azimuth_pattern', fallback=None,
+            )
         az_angles, az_fields = load_pattern_csv(azimuth_file, verbose=verbose)
 
     if el_data is not None:
         el_angles, el_fields = el_data
     else:
         if elevation_file is None:
-            elevation_file = _cfg['paths']['elevation_pattern']
+            elevation_file = _paths.get('elevation_pattern') or _cfg.get(
+                'transmitter', 'elevation_pattern', fallback=None,
+            )
         el_angles, el_fields = load_pattern_csv(elevation_file, verbose=verbose)
 
     # 2. Compute local compass angles.
