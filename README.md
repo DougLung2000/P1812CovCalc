@@ -24,3 +24,19 @@ P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to 
 - The installer will prompt for a location for the study folder.  Accept the default location or enter a different one. This folder contains the settings specific to a study, including locations and input and output data. 
 - The _P1812_ module from _Py1812_ requires the _P1812.npz_ file which is not included. See [https://github.com/eeveetza/Py1812#integrating-itu-digital-products](https://github.com/eeveetza/Py1812#integrating-itu-digital-products) for information on how to create and use this file. This file MUST be created before the program is run. If a copy has been created before running the installer, the installer will prompt for the file location and copy it into the correct location in the virtual environment. 
 - Change to the **P1812CovCalc-venv** directory BEFORE attempting to run the program. 
+
+## Operation
+1. From the **P1812CovCalc-venv** folder, start the program with:
+`./p1812covmap`
+2. A window will open with multiple options. 
+3. To create a new study with new transmitter site data, select "New Folder". This will create a new study folder using the name entered in the text box and input and output folders in that folder. It will create a default transmitter.conf file which will have to be edited using any available plain text editor. If a transmitter.conf file from another study is available it can be copied over the sample one.
+4. Alternatively, if a csv file generated using the "export" command on a facility shown in TVStudy is available, load it into the program using the "Create a study" button at the upper left of the window. It will create the required folders and transmitter.conf file using data from the TVStudy csv file. The create study button will eventually include options for loading an existing transmitter.conf file from another folder or creating or editing a transmitter.conf file without using a separate text editor. 
+5. Once the study folder has been created and transmitter.conf edited, if needed, select "Open Folder" to load the newly created folder. This option may also be used to load existing study folders. 
+6. Verify the desired study folder name appears in the list window under P1812CovCalc.
+7. Load or create a receive_location file using the "Change Locations"button. 
+8. "Load receive locations" allows selecting an existing file with receive locations
+9. "Generate new" opens a window allowing creation of a new receive locations csv file. The file name can be edited (default is _receive_locations.csv_), the study radius entered (default is 85 km), and the point spacing (default is 500 meters).
+10. "Load output study" allows loading a P1812CovCalc output csv file with calculated field strength before pattern loss is added to allow running a new study with different antenna pattern(s) without re-calculating path loss. 
+11. "Settings", available in the main menu and in "Study Locations", allows selecting use of clutter height and/or clutter loss and whether a geopackage is to be created in the output folder. It also allows entering the path profile sampling interval. Default is 100 meters.
+12. Once settings and parameters are complete and the information is correct in main window list below P1812CovCalc, select "Calculate Coverage" to start the study. A new window will open showing the study progress. Once the study is complete, close the window or start a new study. 
+13. Results are in the study folder's "output" folder. 
