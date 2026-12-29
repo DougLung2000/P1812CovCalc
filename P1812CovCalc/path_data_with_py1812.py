@@ -843,7 +843,7 @@ if __name__ == "__main__":
                             crs='EPSG:4326',
                         ).to_file(
                             _gpkg_ra,
-                            layer='study_locations',
+                            layer=study_folder.name,
                             driver='GPKG',
                         )
                         print(f'GeoPackage written to {_gpkg_ra.name}')
@@ -1310,7 +1310,7 @@ if __name__ == "__main__":
                     )
                     _gdf_study.to_file(
                         _gpkg_file,
-                        layer='study_locations',
+                        layer=study_folder.name,
                         driver='GPKG',
                     )
                     print(f'GeoPackage written to {_gpkg_file.name}')
