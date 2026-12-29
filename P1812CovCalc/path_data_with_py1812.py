@@ -140,6 +140,12 @@ def _next_version(output_dir):
     return max(versions) + 1
 
 
+def _population_columns_last(df):
+    """Return df with any census population columns moved to the end."""
+    last = [c for c in ('population', 'households') if c in df.columns]
+    return df[[c for c in df.columns if c not in last] + last]
+
+
 def extract_elevation_along_path(
     tif_paths, start_lonlat, end_lonlat, interval_meters,
     verbose=True, tif_cache=None,
@@ -615,13 +621,21 @@ if __name__ == "__main__":
     # Avoid circular import at module level
     try:
         from P1812CovCalc.az_el_to_rx import analyze_rf_profile
+        from P1812CovCalc.census_blocks import (
+            load_census_blocks,
+            population_file,
+        )
         from P1812CovCalc.generate_receive_locations import (
             DEFAULT_RADIUS_KM as _DEF_R,
+        )
+        from P1812CovCalc.generate_receive_locations import (
+            DEFAULT_RCV_HGT_M as _DEF_H,
         )
         from P1812CovCalc.generate_receive_locations import (
             DEFAULT_SPACING_M as _DEF_S,
         )
         from P1812CovCalc.generate_receive_locations import (
+            _read_site_lonlat,
             write_receive_locations,
         )
         from P1812CovCalc.tilted_antenna import (
@@ -630,13 +644,21 @@ if __name__ == "__main__":
         )
     except ImportError:
         from az_el_to_rx import analyze_rf_profile
+        from census_blocks import (
+            load_census_blocks,
+            population_file,
+        )
         from generate_receive_locations import (
             DEFAULT_RADIUS_KM as _DEF_R,
+        )
+        from generate_receive_locations import (
+            DEFAULT_RCV_HGT_M as _DEF_H,
         )
         from generate_receive_locations import (
             DEFAULT_SPACING_M as _DEF_S,
         )
         from generate_receive_locations import (
+            _read_site_lonlat,
             write_receive_locations,
         )
         from tilted_antenna import get_tilted_field_cubic, load_pattern_csv  # noqa: F401
@@ -825,6 +847,7 @@ if __name__ == "__main__":
                 _version = _next_version(_output_dir)
                 _stem = re.sub(r'_v\d+$', '', study_file.stem)
                 study_file = _output_dir / f'{_stem}_v{_version}.csv'
+                df_study = _population_columns_last(df_study)
                 df_study.to_csv(study_file, index=False)
                 print(f'\nResults written to {study_file.name}')
                 _summary = [
@@ -1281,6 +1304,7 @@ if __name__ == "__main__":
                 ).reset_index(drop=True)
 
             pq.put(('status', 'Writing output files...'))
+            df_study = _population_columns_last(df_study)
             df_study.to_csv(study_file, index=False)
             print(f'\nResults written to {study_file.name}')
             _summary = [f'Results:   {study_file.name}']
@@ -2213,6 +2237,10 @@ if __name__ == "__main__":
                 command=lambda: _do('generate'),
             ).pack(side='left', padx=4)
             tk.Button(
+                _bf2, text='Census Blocks', width=16,
+                command=lambda: _do('census'),
+            ).pack(side='left', padx=4)
+            tk.Button(
                 _bf2, text='Settings', width=12,
                 command=self._on_settings,
             ).pack(side='left', padx=4)
@@ -2294,6 +2322,13 @@ if __name__ == "__main__":
                 self.rx_file = Path(_picked)
                 self.rx_gen_spacing = None
                 self.rx_output_name = _new_name
+            elif _choice[0] == 'census':
+                _out_path = self._create_census_locations(_input_dir)
+                if _out_path is None:
+                    return
+                self.rx_file = _out_path
+                self.rx_gen_spacing = None
+                self.rx_output_name = None
             else:
                 _fname_in = simpledialog.askstring(
                     'Output filename',
@@ -2372,6 +2407,81 @@ if __name__ == "__main__":
                 self.rx_output_name = None
 
             self._update_info()
+
+        def _create_census_locations(self, input_dir):
+            """Ask for name, radius and height; write a block CSV.
+
+            Returns the new file's path, or None if nothing was written.
+            """
+            if not population_file().is_file():
+                messagebox.showerror(
+                    'Population data not found',
+                    f'Expected the population file at:\n{population_file()}',
+                    parent=self.root,
+                )
+                return None
+
+            _fname = simpledialog.askstring(
+                'Output filename',
+                'Filename for the census block locations CSV\n'
+                '(saved in the input folder):',
+                initialvalue='pop_locations',
+                parent=self.root,
+            )
+            if not _fname or not _fname.strip():
+                return None
+            _fname = _fname.strip()
+            if not _fname.lower().endswith('.csv'):
+                _fname += '.csv'
+
+            _radius = simpledialog.askfloat(
+                'Study radius',
+                f'Study radius in km (default {_DEF_R}):',
+                initialvalue=_DEF_R, minvalue=0.1, parent=self.root,
+            )
+            if _radius is None:
+                return None
+            _height = simpledialog.askfloat(
+                'Receive height',
+                'Receive antenna height above ground in meters'
+                f' (default {_DEF_H}):',
+                initialvalue=_DEF_H, minvalue=0.1, parent=self.root,
+            )
+            if _height is None:
+                return None
+
+            try:
+                _site = _read_site_lonlat()
+                self.root.config(cursor='watch')
+                self.root.update()
+                _blocks = load_census_blocks(_site, _radius, _height)
+            except (OSError, KeyError, ValueError) as _e:
+                messagebox.showerror(
+                    'Census blocks', str(_e), parent=self.root,
+                )
+                return None
+            finally:
+                self.root.config(cursor='')
+
+            if _blocks.empty:
+                messagebox.showerror(
+                    'Census blocks',
+                    f'No census blocks within {_radius:g} km.',
+                    parent=self.root,
+                )
+                return None
+            if len(_blocks) > 100_000 and not messagebox.askyesno(
+                'Large study',
+                f'{len(_blocks):,} locations — this may take a long'
+                ' time.\n\nContinue?',
+                parent=self.root,
+            ):
+                return None
+
+            _out_path = input_dir / _fname
+            _blocks.to_csv(_out_path, index=False)
+            print(f'Wrote {len(_blocks):,} census blocks to {_out_path}')
+            return _out_path
 
         def _on_settings(self):
             """Edit run_without_clutter and path_interval_m."""

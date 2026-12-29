@@ -36,7 +36,8 @@ P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to 
 7. Load or create a receive_location file using the "Change Locations"button. 
 8. "Load receive locations" allows selecting an existing file with receive locations
 9. "Generate new" opens a window allowing creation of a new receive locations csv file. The file name can be edited (default is _receive_locations.csv_), the study radius entered (default is 85 km), and the point spacing (default is 500 meters).
-10. "Load output study" allows loading a P1812CovCalc output csv file with calculated field strength before pattern loss is added to allow running a new study with different antenna pattern(s) without re-calculating path loss. 
-11. "Settings", available in the main menu and in "Study Locations", allows selecting use of clutter height and/or clutter loss and whether a geopackage is to be created in the output folder. It also allows entering the path profile sampling interval. Default is 100 meters.
-12. Once settings and parameters are complete and the information is correct in main window list below P1812CovCalc, select "Calculate Coverage" to start the study. A new window will open showing the study progress. Once the study is complete, close the window or start a new study. 
-13. Results are in the study folder's "output" folder. 
+10. "Census Blocks" creates a locations csv file (default name _pop_locations.csv_) from the census blocks within the radius entered, using the receive antenna height entered. Population and households are written to _population_ and _households_ columns after the standard receive location columns, and are carried through to the output csv and geopackage files.
+11. "Load output study" allows loading a P1812CovCalc output csv file with calculated field strength before pattern loss is added to allow running a new study with different antenna pattern(s) without re-calculating path loss. 
+12. "Settings", available in the main menu and in "Study Locations", allows selecting use of clutter height and/or clutter loss and whether a geopackage is to be created in the output folder. It also allows entering the path profile sampling interval. Default is 100 meters.
+13. Once settings and parameters are complete and the information is correct in main window list below P1812CovCalc, select "Calculate Coverage" to start the study. A new window will open showing the study progress. Once the study is complete, close the window or start a new study. 
+14. Results are in the study folder's "output" folder. 
