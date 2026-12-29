@@ -126,6 +126,20 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     return tiles
 
 
+def _next_gpkg_version(output_dir):
+    """Return the version number for the next re-applied GeoPackage.
+
+    Original results count as version 1.  Numbers are shared by all
+    GeoPackages in output_dir so that layer names stay unique.
+    """
+    versions = [1]
+    for path in output_dir.glob('*.gpkg'):
+        match = re.search(r'_v(\d+)$', path.stem)
+        if match:
+            versions.append(int(match.group(1)))
+    return max(versions) + 1
+
+
 def extract_elevation_along_path(
     tif_paths, start_lonlat, end_lonlat, interval_meters,
     verbose=True, tif_cache=None,
@@ -818,7 +832,10 @@ if __name__ == "__main__":
                     try:
                         import geopandas as _gpd_ra
                         from shapely.geometry import Point as _Pt_ra
-                        _gpkg_ra = study_file.with_suffix('.gpkg')
+                        _version = _next_gpkg_version(_output_dir)
+                        _gpkg_ra = _output_dir / (
+                            f'{study_file.stem}_v{_version}.gpkg'
+                        )
                         _gdf_tx_ra = _gpd_ra.GeoDataFrame(
                             {
                                 'label': [study_folder.name],
@@ -843,7 +860,7 @@ if __name__ == "__main__":
                             crs='EPSG:4326',
                         ).to_file(
                             _gpkg_ra,
-                            layer=study_folder.name,
+                            layer=f'{study_folder.name}_v{_version}',
                             driver='GPKG',
                         )
                         print(f'GeoPackage written to {_gpkg_ra.name}')
