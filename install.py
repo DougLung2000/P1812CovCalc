@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import urllib.request
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -34,6 +35,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CONF_TEMPLATE = HERE / 'file_paths.conf.template'
 POPULATION_FILE = 'us_hybrid_pop_hh.csv'
+POPULATION_URL = (
+    'https://github.com/DougLung2000/P1812CovCalc/releases/download/'
+    f'V26.2/{POPULATION_FILE}'
+)
 
 
 def _ask(prompt, default):
@@ -294,11 +299,28 @@ def _move_old_table(old, new, conf_path):
     print(f'  Moved {old.name} → {new}')
 
 
-def install_population_file(data_dir):
-    """Create the Population directory and copy the population CSV into it.
+def _download(url, dst):
+    """Download url to dst, leaving no partial file behind.
 
-    The file is too large to ship with the program, so the user supplies
-    its path.  An existing copy is never overwritten.
+    Returns True on success.
+    """
+    part = dst.with_name(dst.name + '.part')
+    try:
+        urllib.request.urlretrieve(url, part)
+        part.replace(dst)
+    except OSError as err:
+        print(f'  Download failed: {err}')
+        return False
+    finally:
+        part.unlink(missing_ok=True)
+    return True
+
+
+def install_population_file(data_dir):
+    """Create the Population directory and add the population CSV to it.
+
+    The file is downloaded from the GitHub release unless the user
+    supplies a local copy.  An existing copy is never overwritten.
     """
     pop_dir = data_dir / 'Population'
     pop_dir.mkdir(parents=True, exist_ok=True)
@@ -309,7 +331,7 @@ def install_population_file(data_dir):
 
     local = HERE / POPULATION_FILE
     src_str = _ask(
-        f'  Path to {POPULATION_FILE} (leave blank to skip)',
+        f'  Path to {POPULATION_FILE} (leave blank to download, about 220 MB)',
         local if local.is_file() else '',
     )
     if src_str:
@@ -318,8 +340,13 @@ def install_population_file(data_dir):
             shutil.copy2(src, dst)
             print(f'  {POPULATION_FILE} → {dst}')
             return
-        print(f'  File not found: {src}  — skipping.')
-    print(f'  Population directory: {pop_dir} (add the file later)')
+        print(f'  File not found: {src}  — downloading instead.')
+
+    print(f'  Downloading {POPULATION_FILE} …')
+    if _download(POPULATION_URL, dst):
+        print(f'  {POPULATION_FILE} → {dst}')
+    else:
+        print(f'  Add it later to {pop_dir} from:\n    {POPULATION_URL}')
 
 
 def write_config(paths, venv_python):
