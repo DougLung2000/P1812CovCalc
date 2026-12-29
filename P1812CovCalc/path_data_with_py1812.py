@@ -126,16 +126,16 @@ def find_tif_tiles(tif_dir, start_lonlat, end_lonlat):
     return tiles
 
 
-def _next_gpkg_version(output_dir):
-    """Return the version number for the next re-applied GeoPackage.
+def _next_version(output_dir):
+    """Return the version number for the next re-applied study.
 
     Original results count as version 1.  Numbers are shared by all
-    GeoPackages in output_dir so that layer names stay unique.
+    files in output_dir so that layer names stay unique.
     """
     versions = [1]
-    for path in output_dir.glob('*.gpkg'):
+    for path in output_dir.iterdir():
         match = re.search(r'_v(\d+)$', path.stem)
-        if match:
+        if match and path.suffix in ('.csv', '.gpkg', '.txt'):
             versions.append(int(match.group(1)))
     return max(versions) + 1
 
@@ -822,6 +822,9 @@ if __name__ == "__main__":
                         pq.put(('progress', _pct, ''))
 
                 pq.put(('status', 'Writing output files…'))
+                _version = _next_version(_output_dir)
+                _stem = re.sub(r'_v\d+$', '', study_file.stem)
+                study_file = _output_dir / f'{_stem}_v{_version}.csv'
                 df_study.to_csv(study_file, index=False)
                 print(f'\nResults written to {study_file.name}')
                 _summary = [
@@ -832,10 +835,7 @@ if __name__ == "__main__":
                     try:
                         import geopandas as _gpd_ra
                         from shapely.geometry import Point as _Pt_ra
-                        _version = _next_gpkg_version(_output_dir)
-                        _gpkg_ra = _output_dir / (
-                            f'{study_file.stem}_v{_version}.gpkg'
-                        )
+                        _gpkg_ra = study_file.with_suffix('.gpkg')
                         _gdf_tx_ra = _gpd_ra.GeoDataFrame(
                             {
                                 'label': [study_folder.name],
