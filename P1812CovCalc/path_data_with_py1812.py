@@ -25,13 +25,18 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import calculate_default_transform
 from rasterio.warp import transform as warp_transform
 
-_PKG_DATA = Path(__file__).parent / 'data'
-_PKG_PATTERNS = Path(__file__).parent / 'Antenna_Patterns'
-
 try:
-    from P1812CovCalc._config import find_config_path, read_file_paths_conf
+    from P1812CovCalc._config import (
+        find_config_path,
+        nlcd_table_file,
+        read_file_paths_conf,
+    )
 except ImportError:
-    from _config import find_config_path, read_file_paths_conf
+    from _config import (
+        find_config_path,
+        nlcd_table_file,
+        read_file_paths_conf,
+    )
 
 _cfg_path = find_config_path()
 _cfg = read_file_paths_conf()
@@ -42,11 +47,11 @@ tif_dir = _paths.get('tif_dir', '')
 LU_file = _paths.get('lu_file', '')
 Clutter_height_lookup = (
     _paths.get('clutter_height_lookup') or
-    str(_PKG_DATA / 'NLCD_Clutter_Heights_P1812.txt')
+    str(nlcd_table_file('NLCD_Clutter_Heights_P1812.txt'))
 )
 Clutter_Loss_Lookup = (
     _paths.get('clutter_loss_lookup') or
-    str(_PKG_DATA / 'NLCD_Clutter_Loss.csv')
+    str(nlcd_table_file('NLCD_Clutter_Loss.csv'))
 )
 
 _transmitter_conf_ok = False

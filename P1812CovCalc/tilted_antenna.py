@@ -6,9 +6,12 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 try:
-    from P1812CovCalc._config import read_file_paths_conf
+    from P1812CovCalc._config import (
+        read_file_paths_conf,
+        resolve_pattern_path,
+    )
 except ImportError:
-    from _config import read_file_paths_conf
+    from _config import read_file_paths_conf, resolve_pattern_path
 
 _cfg = read_file_paths_conf()
 _paths = _cfg['paths'] if 'paths' in _cfg else {}  # noqa: SIM401
@@ -19,6 +22,7 @@ if _paths.get('study_folder'):
 def load_pattern_csv(file_path, verbose=True):
     """Loads a two-column CSV file and returns sorted angles and corresponding field values."""
     angles, fields = [], []
+    file_path = resolve_pattern_path(file_path)
     if verbose:
         print(file_path)
     if not os.path.exists(file_path):

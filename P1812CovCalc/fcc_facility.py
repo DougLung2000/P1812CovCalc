@@ -6,8 +6,12 @@ import glob
 import math
 from pathlib import Path
 
-_PATTERNS_DIR = Path(__file__).parent / 'Antenna_Patterns'
-DEFAULT_AZ_PATTERN = str(_PATTERNS_DIR / 'Non_Directional_AZ.csv')
+try:
+    from P1812CovCalc._config import pattern_file
+except ImportError:
+    from _config import pattern_file
+
+DEFAULT_AZ_PATTERN = str(pattern_file('Non_Directional_AZ.csv'))
 
 # TV channel centre frequencies in MHz, indexed as stored in FCC facility data.
 _CHANNEL_FREQ_MHZ = [
@@ -235,7 +239,7 @@ def _default_elevation_pattern(service_type, channel_str):
         band = 'H_VHF'
 
     fname = f'OET69_{prefix}_{band}_EL.csv'
-    return str(_PATTERNS_DIR / fname), ''
+    return str(pattern_file(fname)), ''
 
 
 def _apply_beam_tilt(src_path, study_folder, ebt_str):

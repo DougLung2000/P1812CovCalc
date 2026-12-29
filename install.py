@@ -19,6 +19,7 @@ Re-running this script on an existing install upgrades the venv in place
 and skips the directory questions if file_paths.conf already exists.
 """
 
+import configparser
 import platform
 import shutil
 import subprocess
@@ -32,6 +33,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONF_TEMPLATE = HERE / 'file_paths.conf.template'
+POPULATION_FILE = 'us_hybrid_pop_hh.csv'
 
 
 def _ask(prompt, default):
@@ -197,26 +199,39 @@ def install_p1812_npz(python_in_venv):
 # Step 3 — Gather directory paths from user
 # ---------------------------------------------------------------------------
 
-def _platformdirs_data():
-    """Return platform user data dir for P1812CovCalc, or None."""
-    try:
-        from platformdirs import user_data_dir
-        return Path(user_data_dir('P1812CovCalc'))
-    except ImportError:
-        return None
+def find_existing_conf(venv_dir):
+    """Return the file_paths.conf of an earlier install, or None.
+
+    Looks in the venv's resources directory first, then at the path set
+    in the launcher script, which covers a custom data directory.
+    """
+    conf = venv_dir / 'resources' / 'file_paths.conf'
+    if conf.is_file():
+        return conf
+    for name in ('p1812covmap', 'p1812covmap.bat'):
+        launcher = venv_dir / name
+        if not launcher.is_file():
+            continue
+        for line in launcher.read_text().splitlines():
+            _, found, value = line.partition('P1812COVCONFIG=')
+            if found:
+                conf = Path(value.strip().strip('"'))
+                if conf.is_file():
+                    return conf
+    return None
 
 
-def gather_paths(existing_conf):
+def gather_paths(existing_conf, venv_dir):
     """Return a dict of path strings from user input."""
-    if existing_conf and existing_conf.exists() and _yn(
+    if existing_conf and _yn(
         f'\n  file_paths.conf found at {existing_conf}.\n'
         '  Keep existing directory settings?',
     ):
-        import configparser
         cfg = configparser.ConfigParser()
         cfg.read(existing_conf)
         p = cfg['paths']
         return {
+            'keep':         True,
             'data_dir':     str(existing_conf.parent),
             'study_folder': p.get('study_folder', ''),
             'tif_dir':      p.get('tif_dir', ''),
@@ -224,6 +239,7 @@ def gather_paths(existing_conf):
         }
 
     home = Path.home()
+    resources_dir = venv_dir / 'resources'
     _header('Directory setup')
     print(textwrap.dedent("""\
         Please enter the directories for each path.
@@ -232,7 +248,7 @@ def gather_paths(existing_conf):
 
     data_dir = Path(_ask(
         '  Data directory (file_paths.conf, antenna patterns, clutter tables)',
-        home / 'P1812CovCalc-data',
+        resources_dir,
     ))
     study_dir = Path(_ask(
         '  Studies directory (study folders are created here)',
@@ -240,7 +256,7 @@ def gather_paths(existing_conf):
     ))
     dem_dir = Path(_ask(
         '  USGS DEM directory (1-arc-second GeoTIFF tiles)',
-        home / 'P1812CovCalc-data' / 'USGS_DEM',
+        data_dir / 'USGS_DEM',
     ))
     lu_file = _ask(
         '  NLCD land-cover raster (.tif) — full path\n'
@@ -259,8 +275,59 @@ def gather_paths(existing_conf):
 # Step 4 — Write file_paths.conf and copy data files
 # ---------------------------------------------------------------------------
 
+def _copy_if_missing(src, dst):
+    """Copy src to dst unless dst already exists."""
+    if dst.exists():
+        print(f'  Keeping {dst}')
+        return
+    shutil.copy2(src, dst)
+    print(f'  {src.name} → {dst}')
+
+
+def _move_old_table(old, new, conf_path):
+    """Move a table from its earlier location unless the config names it."""
+    if new.exists() or not old.is_file():
+        return
+    if conf_path.is_file() and str(old) in conf_path.read_text():
+        return
+    shutil.move(old, new)
+    print(f'  Moved {old.name} → {new}')
+
+
+def install_population_file(data_dir):
+    """Create the Population directory and copy the population CSV into it.
+
+    The file is too large to ship with the program, so the user supplies
+    its path.  An existing copy is never overwritten.
+    """
+    pop_dir = data_dir / 'Population'
+    pop_dir.mkdir(parents=True, exist_ok=True)
+    dst = pop_dir / POPULATION_FILE
+    if dst.exists():
+        print(f'  Keeping {dst}')
+        return
+
+    local = HERE / POPULATION_FILE
+    src_str = _ask(
+        f'  Path to {POPULATION_FILE} (leave blank to skip)',
+        local if local.is_file() else '',
+    )
+    if src_str:
+        src = Path(src_str).expanduser()
+        if src.is_file():
+            shutil.copy2(src, dst)
+            print(f'  {POPULATION_FILE} → {dst}')
+            return
+        print(f'  File not found: {src}  — skipping.')
+    print(f'  Population directory: {pop_dir} (add the file later)')
+
+
 def write_config(paths, venv_python):
-    """Write file_paths.conf and copy bundled data files to data_dir."""
+    """Write file_paths.conf and copy bundled data files to data_dir.
+
+    Data files already in data_dir are never overwritten.  When the
+    existing settings are kept, file_paths.conf is left untouched.
+    """
     data_dir = Path(paths['data_dir'])
     data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -277,20 +344,24 @@ def write_config(paths, venv_python):
     except subprocess.CalledProcessError:
         pkg_dir = HERE / 'P1812CovCalc'
 
-    # Copy Antenna_Patterns.
-    src_patterns = pkg_dir / 'Antenna_Patterns'
+    # Copy antenna patterns and clutter data files.
     dst_patterns = data_dir / 'Antenna_Patterns'
-    if src_patterns.exists():
-        shutil.copytree(src_patterns, dst_patterns, dirs_exist_ok=True)
-        print(f'  Antenna patterns → {dst_patterns}')
+    dst_patterns.mkdir(exist_ok=True)
+    src_patterns = pkg_dir / 'Antenna_Patterns'
+    for src in sorted(src_patterns.glob('*.csv')):
+        _copy_if_missing(src, dst_patterns / src.name)
 
-    # Copy clutter data files.
-    src_data = pkg_dir / 'data'
-    for _fname in ('NLCD_Clutter_Heights_P1812.txt', 'NLCD_Clutter_Loss.csv'):
-        src = src_data / _fname
+    tables_dir = data_dir / 'NLCD_Tables'
+    tables_dir.mkdir(exist_ok=True)
+    heights = tables_dir / 'NLCD_Clutter_Heights_P1812.txt'
+    losses = tables_dir / 'NLCD_Clutter_Loss.csv'
+    for dst in (heights, losses):
+        _move_old_table(
+            data_dir / dst.name, dst, data_dir / 'file_paths.conf',
+        )
+        src = pkg_dir / 'data' / dst.name
         if src.exists():
-            shutil.copy2(src, data_dir / _fname)
-            print(f'  {_fname} → {data_dir / _fname}')
+            _copy_if_missing(src, dst)
 
     # Create DEM directory.
     dem_dir = Path(paths['tif_dir'])
@@ -300,6 +371,9 @@ def write_config(paths, venv_python):
 
     # Write file_paths.conf.
     conf_path = data_dir / 'file_paths.conf'
+    if paths.get('keep'):
+        print(f'  Keeping {conf_path}')
+        return conf_path
     az_pattern = str(dst_patterns / 'Non_Directional_AZ.csv')
     conf_lines = [
         '# P1812CovCalc file path configuration\n',
@@ -316,10 +390,10 @@ def write_config(paths, venv_python):
         f'lu_file = {paths["lu_file"]}\n',
         '\n',
         '# Clutter height lookup (blank = use bundled default)\n',
-        'clutter_height_lookup =\n',
+        f'clutter_height_lookup = {heights}\n',
         '\n',
         '# Clutter loss lookup CSV (blank = use bundled default)\n',
-        'clutter_loss_lookup =\n',
+        f'clutter_loss_lookup = {losses}\n',
         '\n',
         '# Directory where study folders are created\n',
         f'study_folder = {paths["study_folder"]}\n',
@@ -433,7 +507,7 @@ def main():
     venv_dir = Path(_ask(
         '  Virtual environment directory',
         default_venv,
-    ))
+    )).expanduser().resolve()
 
     venv_python = setup_venv(venv_dir, py)
 
@@ -442,13 +516,14 @@ def main():
     _npz_installed = install_p1812_npz(venv_python)
 
     # --- Gather paths ---
-    pdata = _platformdirs_data()
-    existing_conf = pdata / 'file_paths.conf' if pdata else None
-    paths = gather_paths(existing_conf)
+    existing_conf = find_existing_conf(venv_dir)
+    paths = gather_paths(existing_conf, venv_dir)
 
     # --- Write config & copy data ---
     _header('Writing configuration and data files')
     conf_path = write_config(paths, venv_python)
+
+    install_population_file(Path(paths['data_dir']))
 
     # Optionally create studies directory.
     study_dir = Path(paths['study_folder'])

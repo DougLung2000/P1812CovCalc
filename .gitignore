@@ -5,3 +5,6 @@ file_paths.conf
 !P1812CovCalc/Antenna_Patterns/*.csv
 !P1812CovCalc/data/*.csv
 CLAUDE.md
+
+# Population data; too large for GitHub
+us_hybrid_pop_hh.csv
