@@ -16,6 +16,7 @@ dependencies = [
     "scipy",
     "geopandas",
     "platformdirs",
+    "requests",
 ]
 # Py1812 is NOT on PyPI — install.py handles it from GitHub:
 #   pip install git+https://github.com/eeveetza/Py1812.git
