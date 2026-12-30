@@ -2388,12 +2388,22 @@ if __name__ == "__main__":
                         continue
                     break
 
+                _height = simpledialog.askfloat(
+                    'Receive height',
+                    'Receive antenna height above ground in meters'
+                    f' (default {_DEF_H}):',
+                    initialvalue=_DEF_H, minvalue=0.1, parent=self.root,
+                )
+                if _height is None:
+                    return
+
                 _out_path = _input_dir / _fname
                 try:
                     write_receive_locations(
                         point_spacing=_spacing,
                         study_radius_km=_radius,
                         output_path=_out_path,
+                        receive_height_m=_height,
                     )
                 except ValueError as _e:
                     messagebox.showerror(

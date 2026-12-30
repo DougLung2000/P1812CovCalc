@@ -35,7 +35,7 @@ P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to 
 6. Verify the desired study folder name appears in the list window under P1812CovCalc.
 7. Load or create a receive_location file using the "Change Locations"button. 
 8. "Load receive locations" allows selecting an existing file with receive locations
-9. "Generate new" opens a window allowing creation of a new receive locations csv file. The file name can be edited (default is _receive_locations.csv_), the study radius entered (default is 85 km), and the point spacing (default is 500 meters).
+9. "Generate new" opens a window allowing creation of a new receive locations csv file. The file name can be edited (default is _receive_locations.csv_), the study radius entered (default is 85 km), the point spacing (default is 500 meters), and the receive antenna height (default is 3.1 meters).
 10. "Census Blocks" creates a locations csv file (default name _pop_locations.csv_) from the census blocks within the radius entered, using the receive antenna height entered. Population and households are written to _population_ and _households_ columns after the standard receive location columns, and are carried through to the output csv and geopackage files.
 11. "Load output study" allows loading a P1812CovCalc output csv file with calculated field strength before pattern loss is added to allow running a new study with different antenna pattern(s) without re-calculating path loss. 
 12. "Settings", available in the main menu and in "Study Locations", allows selecting use of clutter height and/or clutter loss and whether a geopackage is to be created in the output folder. It also allows entering the path profile sampling interval. Default is 100 meters.
