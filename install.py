@@ -41,11 +41,19 @@ POPULATION_URL = (
 )
 
 
+def _strip_quotes(value):
+    """Remove one pair of quotes surrounding a path, if present."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+        return value[1:-1].strip()
+    return value
+
+
 def _ask(prompt, default):
     """Prompt the user, returning default if they press Enter."""
     display = f'{prompt} [{default}]: '
     try:
-        answer = input(display).strip()
+        answer = _strip_quotes(input(display))
     except (EOFError, KeyboardInterrupt):
         print()
         sys.exit(0)
@@ -238,9 +246,9 @@ def gather_paths(existing_conf, venv_dir):
         return {
             'keep':         True,
             'data_dir':     str(existing_conf.parent),
-            'study_folder': p.get('study_folder', ''),
-            'tif_dir':      p.get('tif_dir', ''),
-            'lu_file':      p.get('lu_file', ''),
+            'study_folder': _strip_quotes(p.get('study_folder', '')),
+            'tif_dir':      _strip_quotes(p.get('tif_dir', '')),
+            'lu_file':      _strip_quotes(p.get('lu_file', '')),
         }
 
     home = Path.home()

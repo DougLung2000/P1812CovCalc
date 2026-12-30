@@ -29,10 +29,26 @@ def find_config_path():
     return Path(__file__).parent.parent / 'file_paths.conf'
 
 
+def strip_quotes(value):
+    """Remove one pair of quotes surrounding a path, if present.
+
+    Windows' "Copy as path" adds them, and they are not part of the path.
+    """
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+        return value[1:-1].strip()
+    return value
+
+
 def read_file_paths_conf():
     """Return a ConfigParser loaded from file_paths.conf (or empty)."""
     cfg = configparser.ConfigParser()
     cfg.read(find_config_path())
+    if 'paths' in cfg:
+        for key, value in cfg.items('paths', raw=True):
+            stripped = strip_quotes(value)
+            if stripped != value:
+                cfg['paths'][key] = stripped
     return cfg
 
 

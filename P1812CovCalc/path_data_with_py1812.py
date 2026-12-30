@@ -299,13 +299,16 @@ def get_or_create_nlcd_tile_cache(lu_source, dem_path, verbose=True):
     tile_key = _m.group(1).lower()
 
     cache_dir = Path(lu_source).parent / 'cache'
-    cache_dir.mkdir(exist_ok=True)
     cache_file = cache_dir / f'nlcd_{tile_key}.tif'
 
     if cache_file.exists():
         if verbose:
             print(f'Using NLCD tile cache: {cache_file.name}')
         return cache_file
+
+    if not Path(lu_source).is_file():
+        raise ValueError(f'NLCD file (lu_file) not found:\n{lu_source}')
+    cache_dir.mkdir(exist_ok=True)
 
     # Derive 1°x1° extent: n{N}w{W} → lat [N-1, N], lon [-W, -(W-1)]
     lat_n = int(re.search(r'n(\d+)', tile_key).group(1))
@@ -342,6 +345,24 @@ def get_or_create_nlcd_tile_cache(lu_source, dem_path, verbose=True):
     return cache_file
 
 
+def check_lu_file(lu_source):
+    """Raise ValueError unless lu_source names a GeoTIFF file."""
+    if not lu_source:
+        raise ValueError(
+            'lu_file is not set in file_paths.conf.\n'
+            'Set it to the NLCD land-cover .tif file.'
+        )
+    suffix = Path(lu_source).suffix.lower()
+    if suffix == '.zip':
+        raise ValueError(
+            f'lu_file is a ZIP file:\n{lu_source}\n\n'
+            'Extract it, then set lu_file in file_paths.conf to the .tif'
+            ' file.'
+        )
+    if suffix not in ('.tif', '.tiff'):
+        raise ValueError(f'lu_file must be a .tif file:\n{lu_source}')
+
+
 def get_study_nlcd_from_tile_caches(lu_source, dem_tile_paths, verbose=True):
     """Return an NLCD raster covering all DEM tiles needed for a study.
 
@@ -349,6 +370,8 @@ def get_study_nlcd_from_tile_caches(lu_source, dem_tile_paths, verbose=True):
     then merges them into a combined cache when more than one cell is needed.
     The merged file is also cached and named after its constituent tile keys.
     """
+    check_lu_file(lu_source)
+
     # Deduplicate by tile key so two files with the same cell but different
     # date suffixes (e.g. USGS_1_n34w119_20231201 vs _20200101) map to one
     # cache.
