@@ -12,6 +12,7 @@ P1812CovCalc is a Wrapper for py1812 from https://github.com/eeveetza/Py1812 to 
 - Calculating paths to a large number of receive locations can take a long time, depending on CPU performance and number of  threads. After the initial set of path calculations is completed an estimate of the calculation time and percent remaining is displayed. 
 - Path calculations stored in the output csv file may be reloaded into the study for calculating coverage with different transmitter antenna patterns. If no other parameters are changed, this allows quickly analyzing coverage with different antenna patterns and orientation without the need to recalculate the paths. 
 ## Installation
+- This program has been successfully installed on Linux (Fedora 45) and Windows 11. Verify Python and git are iinstalled and available from the command line. If not, install them before attempting to install P1812CovCalc. 
 - Download the NLCD land-use data for the continental U.S. or other available area from [https://www.mrlc.gov/data](https://www.mrlc.gov/data?f%5B0%5D=project_tax_term_term_parents_tax_term_name%3AAnnual%20NLCD)
 - Clone this repository or download and decompress the zip file.
 - In the **P1812CovCalc-main** directory, run the _install.py_ program
